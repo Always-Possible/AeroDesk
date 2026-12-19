@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alwayspossible.aerodesk.BuildConfig
 import com.alwayspossible.aerodesk.ui.components.GlassCard
 import com.alwayspossible.aerodesk.ui.components.KeyValueRow
 import com.alwayspossible.aerodesk.ui.components.StatusPill
@@ -44,7 +45,8 @@ fun SettingsScreen(
     phantomProcessGuide: String,
     onToggleForceUnrooted: (Boolean) -> Unit,
     onToggleShellExec: (Boolean) -> Unit,
-    onTestRpc: (String, JSONObject) -> Unit
+    onTestRpc: (String, JSONObject) -> Unit,
+    onOpenAbout: () -> Unit
 ) {
     var showShellExecConfirm by remember { mutableStateOf(false) }
 
@@ -205,10 +207,13 @@ fun SettingsScreen(
 
         GlassCard {
             Text("About AeroDesk", color = AeroColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            KeyValueRow("Brand", "Always Possible")
-            KeyValueRow("Package ID", "com.alwayspossible.aerodesk", monospaceValue = true)
+            KeyValueRow("Publisher", "Always Possible")
+            KeyValueRow("Version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", monospaceValue = true)
+            KeyValueRow("Channel", BuildConfig.RELEASE_CHANNEL.uppercase(), monospaceValue = true)
             KeyValueRow("License", "GPL-3.0-or-later OR Commercial")
-            KeyValueRow("Scope", "Milestone 1 Shell (RDP/Moonlight deferred to v2)")
+            OutlinedButton(onClick = onOpenAbout) {
+                Text("Open About AeroDesk", fontSize = 11.sp)
+            }
         }
     }
 }

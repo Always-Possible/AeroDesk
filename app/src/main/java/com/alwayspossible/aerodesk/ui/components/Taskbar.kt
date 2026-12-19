@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
@@ -81,7 +82,9 @@ fun Taskbar(
                     onClick = onToggleStartMenu
                 )
 
-                WindowKind.entries.forEach { kind ->
+                WindowKind.entries.filter { kind ->
+                    kind != WindowKind.ABOUT || windows.any { it.kind == WindowKind.ABOUT }
+                }.forEach { kind ->
                     val matching = windows.firstOrNull { it.kind == kind }
                     val isOpen = matching != null
                     val isVisible = matching != null && !matching.minimized
@@ -251,6 +254,7 @@ private fun iconForKind(kind: WindowKind): ImageVector = when (kind) {
     WindowKind.EXPLORER -> Icons.Rounded.Folder
     WindowKind.BACKENDS -> Icons.Rounded.Terminal
     WindowKind.SETTINGS -> Icons.Rounded.Settings
+    WindowKind.ABOUT -> Icons.Rounded.Info
 }
 
 private fun shortLabel(kind: WindowKind): String = when (kind) {
@@ -258,4 +262,5 @@ private fun shortLabel(kind: WindowKind): String = when (kind) {
     WindowKind.EXPLORER -> "Files"
     WindowKind.BACKENDS -> "Runtimes"
     WindowKind.SETTINGS -> "Settings"
+    WindowKind.ABOUT -> "About"
 }

@@ -35,7 +35,8 @@ enum class WindowKind(val defaultTitle: String) {
     PROFILER("Device Profiler"),
     EXPLORER("File Explorer (Z:\\)"),
     BACKENDS("Runtime Backends & Packs"),
-    SETTINGS("Settings & Host Bridge")
+    SETTINGS("Settings & Host Bridge"),
+    ABOUT("About AeroDesk")
 }
 
 data class DesktopWindow(

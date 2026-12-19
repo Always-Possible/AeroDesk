@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alwayspossible.aerodesk.BuildConfig
 import com.alwayspossible.aerodesk.core.profiler.DeviceProfile
 import com.alwayspossible.aerodesk.state.WindowKind
 import com.alwayspossible.aerodesk.ui.theme.AeroColors
@@ -67,7 +69,7 @@ fun StartMenuDrawer(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "By Always Possible · Milestone 1",
+                        text = "Powered by Always Possible · v${BuildConfig.VERSION_NAME}",
                         color = AeroColors.TextSecondary,
                         fontSize = 11.sp
                     )
@@ -189,6 +191,14 @@ fun StartMenuDrawer(
                         onClick = { onSelectWindow(WindowKind.SETTINGS) }
                     )
                 }
+
+                StartTile(
+                    title = "About AeroDesk",
+                    subtitle = "${BuildConfig.RELEASE_CHANNEL.uppercase()} · License & Notices",
+                    icon = Icons.Rounded.Info,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onSelectWindow(WindowKind.ABOUT) }
+                )
             }
         }
     }

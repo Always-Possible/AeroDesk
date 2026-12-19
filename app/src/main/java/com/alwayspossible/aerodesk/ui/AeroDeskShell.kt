@@ -33,12 +33,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alwayspossible.aerodesk.BuildConfig
 import com.alwayspossible.aerodesk.state.AeroDeskController
 import com.alwayspossible.aerodesk.state.WindowKind
 import com.alwayspossible.aerodesk.ui.components.StartMenuDrawer
 import com.alwayspossible.aerodesk.ui.components.SystemTrayPopup
 import com.alwayspossible.aerodesk.ui.components.Taskbar
 import com.alwayspossible.aerodesk.ui.components.WindowFrame
+import com.alwayspossible.aerodesk.ui.screens.AboutScreen
 import com.alwayspossible.aerodesk.ui.screens.BackendsAndPacksScreen
 import com.alwayspossible.aerodesk.ui.screens.DeviceProfilerScreen
 import com.alwayspossible.aerodesk.ui.screens.FileExplorerScreen
@@ -126,7 +128,7 @@ fun AeroDeskShell(controller: AeroDeskController) {
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Always Possible · Milestone 1",
+                        text = "Powered by Always Possible · v${BuildConfig.VERSION_NAME}",
                         color = Color.White.copy(alpha = 0.14f),
                         fontSize = 11.sp
                     )
@@ -182,8 +184,10 @@ fun AeroDeskShell(controller: AeroDeskController) {
                                 onToggleShellExec = { controller.setHostBridgeShellExecEnabled(it) },
                                 onTestRpc = { method, params ->
                                     controller.runHostBridgeRpcTest(method, params)
-                                }
+                                },
+                                onOpenAbout = { controller.openWindow(WindowKind.ABOUT) }
                             )
+                            WindowKind.ABOUT -> AboutScreen()
                         }
                     }
                 }
