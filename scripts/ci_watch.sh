@@ -3,33 +3,62 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: scripts/ci_watch.sh <--check|--status|--wait>
+Usage: scripts/ci_watch.sh <--check|--status|--wait|--wait-full> [--branch <name>] [--export-downloads]
 
 Modes:
-  --check   Exit non-zero if current branch has a queued/in_progress CI run
-  --status  Print a single-shot status line for the latest CI run on current branch
-  --wait    Poll every 30s (max 120s); on success, download & verify aerodesk-apk
+  --check             Exit non-zero if target branch has a queued/in_progress CI run
+  --status            Print a single-shot status line for the latest CI run
+  --wait              Poll every 30s (max 120s); download & verify aerodesk-apk on success
+  --wait-full         Poll every 30s (max 600s); download & verify aerodesk-apk on success
+
+Options:
+  --branch <name>     Target branch or tag name (default: current branch, or 'main' if detached)
+  --export-downloads  Copy verified APK into Android Downloads/AeroDesk if writable
 EOF
 }
 
-if [[ $# -ne 1 ]]; then
+MODE=""
+TARGET_BRANCH=""
+EXPORT_DOWNLOADS=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --check|--status|--wait|--wait-full)
+            if [[ -n "$MODE" ]]; then
+                echo "Error: multiple mode flags specified ($MODE and $1)." >&2
+                exit 1
+            fi
+            MODE="$1"
+            shift
+            ;;
+        --branch)
+            if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                echo "Error: --branch requires a value." >&2
+                exit 1
+            fi
+            TARGET_BRANCH="$2"
+            shift 2
+            ;;
+        --export-downloads)
+            EXPORT_DOWNLOADS=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Error: unknown option '$1'" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [[ -z "$MODE" ]]; then
     usage >&2
     exit 1
 fi
-
-MODE="$1"
-case "$MODE" in
-    --check|--status|--wait) ;;
-    -h|--help)
-        usage
-        exit 0
-        ;;
-    *)
-        echo "Error: unknown option '$MODE'" >&2
-        usage >&2
-        exit 1
-        ;;
-esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -57,18 +86,36 @@ acquire_lock() {
     trap cleanup EXIT INT TERM
 }
 
-if [[ "$MODE" == "--wait" ]]; then
+if [[ "$MODE" == "--wait" || "$MODE" == "--wait-full" ]]; then
     acquire_lock
 fi
 
-BRANCH="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
+if [[ -z "$TARGET_BRANCH" ]]; then
+    BRANCH_HEAD="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
+    if [[ "$BRANCH_HEAD" == "HEAD" || -z "$BRANCH_HEAD" ]]; then
+        TARGET_BRANCH="main"
+    else
+        TARGET_BRANCH="$BRANCH_HEAD"
+    fi
+fi
+
 REMOTE_URL="$(git -C "$REPO_ROOT" remote get-url origin)"
 
-python3 - "$MODE" "$BRANCH" "$REMOTE_URL" "$BUILDS_DIR" <<'PYEOF'
+notify_termux() {
+    local title="$1"
+    local content="$2"
+    if command -v termux-notification >/dev/null 2>&1; then
+        termux-notification --title "$title" --content "$content" >/dev/null 2>&1 || true
+    fi
+}
+
+set +e
+python3 - "$MODE" "$TARGET_BRANCH" "$REMOTE_URL" "$BUILDS_DIR" "$EXPORT_DOWNLOADS" <<'PYEOF'
 import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import urllib.error
@@ -76,7 +123,8 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-mode, branch, remote_url, builds_dir = sys.argv[1:5]
+mode, branch, remote_url, builds_dir, export_flag = sys.argv[1:6]
+export_downloads = export_flag == "1"
 
 
 def parse_owner_repo(url: str) -> str:
@@ -170,7 +218,34 @@ def latest_run(owner_repo: str, branch_name: str, token: str):
     url = f"https://api.github.com/repos/{owner_repo}/actions/runs?branch={q_branch}&per_page=1"
     data = api_get_json(url, token)
     runs = data.get("workflow_runs") or []
-    return runs[0] if runs else None
+    if runs:
+        return runs[0]
+    fallback_url = f"https://api.github.com/repos/{owner_repo}/actions/runs?per_page=10"
+    fallback_data = api_get_json(fallback_url, token)
+    for r in fallback_data.get("workflow_runs") or []:
+        if r.get("head_branch") == branch_name:
+            return r
+    return None
+
+
+def try_export_to_downloads(apk_path: str) -> None:
+    candidates = [
+        "/storage/emulated/0/Download/AeroDesk",
+        os.path.expanduser("~/storage/downloads/AeroDesk"),
+    ]
+    for target_dir in candidates:
+        parent = os.path.dirname(target_dir)
+        if not os.path.isdir(parent):
+            continue
+        try:
+            os.makedirs(target_dir, exist_ok=True)
+            dest = os.path.join(target_dir, os.path.basename(apk_path))
+            shutil.copy2(apk_path, dest)
+            print(f"Exported APK to Downloads: {dest}")
+            return
+        except OSError:
+            continue
+    print("Downloads export skipped (Android Download directory not mounted/writable).")
 
 
 def download_and_verify_artifact(owner_repo: str, run_id: int, token: str) -> None:
@@ -221,6 +296,8 @@ def download_and_verify_artifact(owner_repo: str, run_id: int, token: str) -> No
         status_note = "verified" if expected_sha else "computed"
         print(f"Downloaded APK: {apk_path}")
         print(f"SHA-256 ({status_note}): {actual_sha}")
+        if export_downloads:
+            try_export_to_downloads(apk_path)
 
 
 def main() -> int:
@@ -257,31 +334,31 @@ def main() -> int:
         )
         return 0
 
-    # --wait mode: 30s interval, max 120s per invocation
-    deadline = time.monotonic() + 120.0
+    max_seconds = 600.0 if mode == "--wait-full" else 120.0
+    deadline = time.monotonic() + max_seconds
     poll_interval = 30.0
     while True:
         run = latest_run(owner_repo, branch, token)
         if run is None:
-            print(f"[{branch}] No workflow runs found yet.")
+            print(f"[{branch}] No workflow runs found yet.", flush=True)
         else:
             run_id = run.get("id")
             status = run.get("status", "unknown")
             conclusion = run.get("conclusion")
             sha = (run.get("head_sha") or "")[:7]
-            print(f"[{branch}] run #{run_id} ({sha}): status={status} conclusion={conclusion}")
+            print(f"[{branch}] run #{run_id} ({sha}): status={status} conclusion={conclusion}", flush=True)
 
             if status == "completed":
                 if conclusion == "success":
                     download_and_verify_artifact(owner_repo, run_id, token)
-                    return 0
+                    return 10
                 print(f"CI failed on run #{run_id} (conclusion={conclusion}): {run.get('html_url')}")
-                return 1
+                return 11
 
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             print(
-                "CI still running (120s wait window reached) — "
+                f"CI still running ({int(max_seconds)}s wait window reached) — "
                 "re-run scripts/ci_watch.sh --status or scripts/ci_watch.sh --wait."
             )
             return 0
@@ -294,3 +371,15 @@ except RuntimeError as err:
     print(f"Error: {err}", file=sys.stderr)
     sys.exit(1)
 PYEOF
+rc=$?
+set -e
+
+if [[ "$rc" -eq 10 ]]; then
+    notify_termux "AeroDesk CI: success" "Build succeeded on ${TARGET_BRANCH}."
+    exit 0
+elif [[ "$rc" -eq 11 ]]; then
+    notify_termux "AeroDesk CI: failed" "Build failed on ${TARGET_BRANCH}."
+    exit 1
+else
+    exit "$rc"
+fi
