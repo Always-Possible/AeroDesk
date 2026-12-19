@@ -16,4 +16,4 @@ dependencies rely on upstream open-source projects, each remaining under its own
 - **Box64 / FEX-Emu** — MIT (planned x86/x64 translation runtime pack)
 
 Exact versions, SHA-256 checksums, upstream source URLs, and full license texts will be
-bundled with each corresponding runtime pack release.
+bundled with each corresponding runtime pack release..
