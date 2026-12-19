@@ -171,6 +171,8 @@ data class RecommendedItem(
 )
 
 data class AeroDeskUiState(
+    val isBootSplashVisible: Boolean = true,
+    val bootProgress: Float = 0.15f,
     val personalization: PersonalizationState = PersonalizationState(),
     val isLocked: Boolean = false,
     val isProfiling: Boolean = true,
@@ -305,15 +307,68 @@ class AeroDeskController(
     private var viewportHeightDp: Float = 400f
 
     fun initialize() {
-        workspaceFs.ensureInitialized()
-        refreshPhoneStorageStatus()
-        refreshDesktopFolders()
-        navigateExplorer(ExplorerLocation.THIS_PC, pushHistory = false)
-        startHostBridge()
-        loadRuntimeManifest()
-        refreshProfile()
-        refreshAndroidApps()
-        startTelemetryPolling()
+        val bootStartMs = System.currentTimeMillis()
+        scope.launch {
+            _uiState.update { it.copy(bootProgress = 0.25f) }
+            workspaceFs.ensureInitialized()
+            refreshPhoneStorageStatus()
+            refreshDesktopFolders()
+            navigateExplorer(ExplorerLocation.THIS_PC, pushHistory = false)
+
+            _uiState.update { it.copy(bootProgress = 0.50f) }
+            startHostBridge()
+            loadRuntimeManifest()
+
+            _uiState.update { it.copy(bootProgress = 0.75f) }
+            refreshProfileAwait()
+            refreshAndroidApps()
+            startTelemetryPolling()
+
+            _uiState.update { it.copy(bootProgress = 1.0f) }
+            val elapsed = System.currentTimeMillis() - bootStartMs
+            val minSplashMs = 1_050L
+            if (elapsed < minSplashMs) {
+                delay(minSplashMs - elapsed)
+            }
+            _uiState.update { it.copy(isBootSplashVisible = false) }
+        }
+    }
+
+    private suspend fun refreshProfileAwait() {
+        val forceUnrooted = _uiState.value.forceUnrootedTestMode
+        _uiState.update { it.copy(isProfiling = true) }
+
+        val snapshot = privilegeManager.recheckPrivilege(forceUnrootedTestMode = forceUnrooted)
+        hostBridgeDaemon.updatePrivilegeProvider(snapshot.activeProvider)
+
+        val profile = profiler.profile(
+            rootGrantVerified = snapshot.rootStatus.granted,
+            shizukuAvailable = snapshot.shizukuStatus.granted,
+            forceUnrootedTestMode = forceUnrooted
+        )
+        val freeform = freeformHelper.readSettings(forceUnrooted)
+
+        val cards = backends.map { backend ->
+            val supported = backend.supports(profile)
+            val prepared = runCatching { backend.prepare(profile) }.getOrNull()
+            BackendCardState(
+                backend = backend,
+                running = backend.isRunning(),
+                supported = supported,
+                prepareResult = prepared
+            )
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                isProfiling = false,
+                profile = profile,
+                privilegeSnapshot = snapshot,
+                freeformReadiness = freeform,
+                backendCards = cards,
+                notifications = buildNotifications(profile, state.telemetry)
+            )
+        }
     }
 
     fun shutdown() {
@@ -880,41 +935,8 @@ class AeroDeskController(
     }
 
     fun refreshProfile() {
-        val forceUnrooted = _uiState.value.forceUnrootedTestMode
-        _uiState.update { it.copy(isProfiling = true) }
-
         scope.launch {
-            val snapshot = privilegeManager.recheckPrivilege(forceUnrootedTestMode = forceUnrooted)
-            hostBridgeDaemon.updatePrivilegeProvider(snapshot.activeProvider)
-
-            val profile = profiler.profile(
-                rootGrantVerified = snapshot.rootStatus.granted,
-                shizukuAvailable = snapshot.shizukuStatus.granted,
-                forceUnrootedTestMode = forceUnrooted
-            )
-            val freeform = freeformHelper.readSettings(forceUnrooted)
-
-            val cards = backends.map { backend ->
-                val supported = backend.supports(profile)
-                val prepared = runCatching { backend.prepare(profile) }.getOrNull()
-                BackendCardState(
-                    backend = backend,
-                    running = backend.isRunning(),
-                    supported = supported,
-                    prepareResult = prepared
-                )
-            }
-
-            _uiState.update { state ->
-                state.copy(
-                    isProfiling = false,
-                    profile = profile,
-                    privilegeSnapshot = snapshot,
-                    freeformReadiness = freeform,
-                    backendCards = cards,
-                    notifications = buildNotifications(profile, state.telemetry)
-                )
-            }
+            refreshProfileAwait()
         }
     }
 

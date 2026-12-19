@@ -2,6 +2,9 @@
 
 package com.alwayspossible.aerodesk.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -29,6 +32,7 @@ import com.alwayspossible.aerodesk.ui.components.Taskbar
 import com.alwayspossible.aerodesk.ui.components.WallpaperBackground
 import com.alwayspossible.aerodesk.ui.components.WindowFrame
 import com.alwayspossible.aerodesk.ui.screens.AboutScreen
+import com.alwayspossible.aerodesk.ui.screens.AeroDeskSplashScreen
 import com.alwayspossible.aerodesk.ui.screens.AppsAndRuntimesScreen
 import com.alwayspossible.aerodesk.ui.screens.EmbeddedAppScreen
 import com.alwayspossible.aerodesk.ui.screens.FileExplorerScreen
@@ -231,6 +235,13 @@ fun AeroDeskShell(controller: AeroDeskController) {
                 state = state,
                 onUnlock = { controller.unlockScreen() }
             )
+        }
+
+        AnimatedVisibility(
+            visible = state.isBootSplashVisible,
+            exit = fadeOut(animationSpec = tween(durationMillis = 340))
+        ) {
+            AeroDeskSplashScreen(progress = state.bootProgress)
         }
     }
 }
