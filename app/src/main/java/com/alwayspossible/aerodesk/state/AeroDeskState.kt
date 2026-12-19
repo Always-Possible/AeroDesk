@@ -1,0 +1,2167 @@
+// SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-AlwaysPossible-Commercial
+
+package com.alwayspossible.aerodesk.state
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.compose.ui.graphics.ImageBitmap
+import com.alwayspossible.aerodesk.apps.AndroidAppRepository
+import com.alwayspossible.aerodesk.apps.InstalledAndroidApp
+import com.alwayspossible.aerodesk.backend.AvfVmBackend
+import com.alwayspossible.aerodesk.backend.BackendPrepareResult
+import com.alwayspossible.aerodesk.backend.LinuxDevBackend
+import com.alwayspossible.aerodesk.backend.RuntimeBackend
+import com.alwayspossible.aerodesk.backend.WineBackend
+import com.alwayspossible.aerodesk.core.profiler.CapabilityProfiler
+import com.alwayspossible.aerodesk.core.profiler.DeviceProfile
+import com.alwayspossible.aerodesk.hostbridge.HostBridgeClient
+import com.alwayspossible.aerodesk.hostbridge.HostBridgeDaemon
+import com.alwayspossible.aerodesk.hostbridge.TelemetryCollector
+import com.alwayspossible.aerodesk.hostbridge.TelemetrySnapshot
+import com.alwayspossible.aerodesk.hostbridge.vd.VdSessionState
+import com.alwayspossible.aerodesk.hostbridge.vd.VirtualDisplaySession
+import com.alwayspossible.aerodesk.manifests.PackInstallState
+import com.alwayspossible.aerodesk.manifests.PackManager
+import com.alwayspossible.aerodesk.manifests.PackManifest
+import com.alwayspossible.aerodesk.manifests.PackProgress
+import com.alwayspossible.aerodesk.manifests.RuntimePack
+import com.alwayspossible.aerodesk.privilege.FreeformPolicyHelper
+import com.alwayspossible.aerodesk.privilege.FreeformReadiness
+import com.alwayspossible.aerodesk.privilege.PrivilegeKind
+import com.alwayspossible.aerodesk.privilege.PrivilegeManager
+import com.alwayspossible.aerodesk.privilege.PrivilegeSnapshot
+import com.alwayspossible.aerodesk.privilege.StandardProvider
+import com.alwayspossible.aerodesk.ui.components.DesktopGlyph
+import com.alwayspossible.aerodesk.workspace.PhoneStorageManager
+import com.alwayspossible.aerodesk.workspace.SafEntry
+import com.alwayspossible.aerodesk.workspace.StorageFormatter
+import com.alwayspossible.aerodesk.workspace.WorkspaceEntry
+import com.alwayspossible.aerodesk.workspace.WorkspaceFs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+enum class WindowKind(val defaultTitle: String, val glyph: DesktopGlyph) {
+    EXPLORER("File Explorer", DesktopGlyph.FILE_EXPLORER),
+    TERMINAL("AeroDesk Terminal", DesktopGlyph.TERMINAL),
+    TASK_MANAGER("Task Manager", DesktopGlyph.TASK_MANAGER),
+    SETTINGS("Settings", DesktopGlyph.SETTINGS),
+    APPS_RUNTIMES("Apps & Runtimes", DesktopGlyph.APPS_RUNTIMES),
+    ABOUT("About AeroDesk", DesktopGlyph.ABOUT),
+    ANDROID_EMBEDDED("Android App", DesktopGlyph.APPS_RUNTIMES)
+}
+
+enum class StartMenuTab(val label: String) {
+    WINDOWS_SHELL("Windows Shell"),
+    ANDROID_APPS("Android Apps")
+}
+
+enum class SnapLayout {
+    NONE,
+    FULL,
+    LEFT_HALF,
+    RIGHT_HALF,
+    TOP_LEFT,
+    BOTTOM_RIGHT
+}
+
+data class DesktopWindow(
+    val id: String,
+    val kind: WindowKind,
+    val title: String,
+    val xDp: Float,
+    val yDp: Float,
+    val widthDp: Float,
+    val heightDp: Float,
+    val minimized: Boolean = false,
+    val maximized: Boolean = false,
+    val snapLayout: SnapLayout = SnapLayout.NONE,
+    val zIndex: Int = 1,
+    val embeddedSessionId: String? = null
+)
+
+enum class ExplorerLocation(val label: String, val relPath: String?) {
+    HOME("Home", null),
+    DESKTOP("Desktop", "Desktop"),
+    DOWNLOADS("Downloads", "Downloads"),
+    DOCUMENTS("Documents", "Documents"),
+    PICTURES("Pictures", "Pictures"),
+    THIS_PC("This PC", null),
+    PHONE_STORAGE("Phone Storage (D:)", ""),
+    RECYCLE_BIN("Recycle Bin", "RecycleBin"),
+    Z_DRIVE("Z:\\ (Runtime Preview)", null),
+    SAF_TREE("Phone Folder", null)
+}
+
+enum class ExplorerViewMode {
+    GRID,
+    LIST
+}
+
+enum class DesktopSortMode {
+    NAME,
+    TYPE
+}
+
+enum class SettingsCategory(val label: String) {
+    SYSTEM("System"),
+    BLUETOOTH_DEVICES("Bluetooth & devices"),
+    NETWORK_INTERNET("Network & internet"),
+    PERSONALIZATION("Personalization"),
+    APPS("Apps"),
+    ACCOUNTS("Accounts"),
+    TIME_LANGUAGE("Time & language"),
+    PRIVACY_SECURITY("Privacy & security"),
+    DEVELOPER("Developer")
+}
+
+enum class TaskManagerTab(val label: String) {
+    PROCESSES("Processes"),
+    PERFORMANCE("Performance"),
+    SERVICES("Services")
+}
+
+enum class NotificationSeverity {
+    INFO,
+    WARNING
+}
+
+data class AeroNotification(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val severity: NotificationSeverity
+)
+
+data class ClipboardItem(
+    val relativePath: String,
+    val name: String,
+    val isCut: Boolean,
+    val isPhoneStorage: Boolean
+)
+
+data class BackendCardState(
+    val backend: RuntimeBackend,
+    val supported: Boolean,
+    val running: Boolean = false,
+    val prepareResult: BackendPrepareResult? = null,
+    val lastLaunchMessage: String? = null
+)
+
+data class RecommendedItem(
+    val title: String,
+    val subtitle: String,
+    val windowKind: WindowKind,
+    val explorerLocation: ExplorerLocation? = null
+)
+
+data class AeroDeskUiState(
+    val isBootSplashVisible: Boolean = true,
+    val bootProgress: Float = 0.15f,
+    val personalization: PersonalizationState = PersonalizationState(),
+    val isLocked: Boolean = false,
+    val isProfiling: Boolean = true,
+    val profile: DeviceProfile? = null,
+    val privilegeSnapshot: PrivilegeSnapshot? = null,
+    val freeformReadiness: FreeformReadiness? = null,
+    val androidLaunchNotice: String? = null,
+    val forceUnrootedTestMode: Boolean = false,
+    val telemetry: TelemetrySnapshot? = null,
+    val isLowMemoryWarning: Boolean = false,
+    val ramHistory: List<Float> = emptyList(),
+    val notifications: List<AeroNotification> = emptyList(),
+    val embeddedSessions: Map<String, VdSessionState> = emptyMap(),
+    val hostBridgeRunning: Boolean = false,
+    val hostBridgeSocketPath: String = "",
+    val hostBridgeTokenPreview: String = "",
+    val hostBridgeShellExecEnabled: Boolean = false,
+    val hostBridgeLog: List<String> = emptyList(),
+    val phantomProcessGuide: String = "",
+    val backendCards: List<BackendCardState> = emptyList(),
+    val backendLogs: List<String> = emptyList(),
+    val packManifest: PackManifest? = null,
+    val manifestError: String? = null,
+    val packStates: Map<String, PackInstallState> = emptyMap(),
+    val packProgress: Map<String, PackProgress> = emptyMap(),
+    val packStatusMessages: Map<String, String> = emptyMap(),
+    // Android Apps Launcher
+    val androidApps: List<InstalledAndroidApp> = emptyList(),
+    val androidAppsLoading: Boolean = true,
+    val startMenuTab: StartMenuTab = StartMenuTab.WINDOWS_SHELL,
+    // Desktop & Overlays
+    val desktopFolders: List<WorkspaceEntry> = emptyList(),
+    val desktopSortMode: DesktopSortMode = DesktopSortMode.NAME,
+    val selectedDesktopId: String? = null,
+    val startMenuOpen: Boolean = false,
+    val startSearchFocused: Boolean = false,
+    val startSearchQuery: String = "",
+    val startShowAllApps: Boolean = false,
+    val startPowerMenuOpen: Boolean = false,
+    val taskViewOpen: Boolean = false,
+    val quickSettingsOpen: Boolean = false,
+    val calendarFlyoutOpen: Boolean = false,
+    val hiddenTrayOpen: Boolean = false,
+    val allMinimizedBeforeShowDesktop: Boolean = false,
+    val recommendedItems: List<RecommendedItem> = listOf(
+        RecommendedItem("Documents", "Workspace Folder", WindowKind.EXPLORER, ExplorerLocation.DOCUMENTS),
+        RecommendedItem("This PC", "Drives & Hardware", WindowKind.EXPLORER, ExplorerLocation.THIS_PC),
+        RecommendedItem("Settings", "Personalization & Security", WindowKind.SETTINGS)
+    ),
+    // Windows
+    val windows: List<DesktopWindow> = emptyList(),
+    // File Explorer & Phone Storage
+    val hasPhoneStoragePermission: Boolean = false,
+    val phoneStorageRelPath: String = "",
+    val phoneRestrictedNotice: String? = null,
+    val explorerLocation: ExplorerLocation = ExplorerLocation.THIS_PC,
+    val explorerRelPath: String = "Desktop",
+    val explorerEntries: List<WorkspaceEntry> = emptyList(),
+    val explorerBackStack: List<Pair<ExplorerLocation, String>> = emptyList(),
+    val explorerForwardStack: List<Pair<ExplorerLocation, String>> = emptyList(),
+    val explorerViewMode: ExplorerViewMode = ExplorerViewMode.LIST,
+    val explorerSortMode: DesktopSortMode = DesktopSortMode.NAME,
+    val explorerSearchQuery: String = "",
+    val explorerSelectedRelPath: String? = null,
+    val explorerClipboard: ClipboardItem? = null,
+    val explorerStatusMessage: String? = null,
+    val explorerPropertiesOpen: Boolean = false,
+    val explorerPreviewFileTitle: String? = null,
+    val explorerPreviewFileContent: String? = null,
+    val safTreeUri: Uri? = null,
+    val safCurrentDocId: String? = null,
+    val safDocStack: List<String> = emptyList(),
+    val safEntries: List<SafEntry> = emptyList(),
+    val safTreeLabel: String = "Phone Folder",
+    val workspaceUsedBytes: Long = 0L,
+    val externalStorageSummary: String = "",
+    // Settings
+    val settingsCategory: SettingsCategory = SettingsCategory.SYSTEM,
+    val settingsSearchQuery: String = "",
+    // Task Manager
+    val taskManagerTab: TaskManagerTab = TaskManagerTab.PROCESSES,
+    // Terminal
+    val terminalLines: List<String> = listOf(
+        "AeroDesk Terminal [Version 2.0-Phase2A]",
+        "Powered by Always Possible. Type 'help' for built-in commands.",
+        ""
+    ),
+    val terminalCwdRel: String = "Desktop",
+    val terminalCommandHistory: List<String> = emptyList()
+)
+
+class AeroDeskController(
+    context: Context,
+    private val onRequestExit: () -> Unit = {}
+) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val personalizationPrefs = PersonalizationPrefs(appContext)
+    val workspaceFs = WorkspaceFs(appContext)
+    val phoneStorage = PhoneStorageManager(appContext)
+    private val androidAppsRepo = AndroidAppRepository(appContext)
+    private val profiler = CapabilityProfiler(appContext)
+    private val privilegeManager = PrivilegeManager(appContext)
+    private val freeformHelper = FreeformPolicyHelper(privilegeManager)
+    private val hostBridgeDaemon = HostBridgeDaemon(appContext)
+    private val hostBridgeClient = HostBridgeClient(
+        socketFile = hostBridgeDaemon.socketFile,
+        sessionTokenHex = hostBridgeDaemon.sessionTokenHex
+    )
+    val packManager = PackManager()
+    private val packCancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val activeEmbeddedSessions = ConcurrentHashMap<String, VirtualDisplaySession>()
+    private val embeddedCollectors = ConcurrentHashMap<String, Job>()
+
+    private val backends: List<RuntimeBackend> = listOf(
+        WineBackend(appContext),
+        LinuxDevBackend(appContext) {
+            _uiState.value.privilegeSnapshot?.activeProvider ?: StandardProvider()
+        },
+        AvfVmBackend()
+    )
+
+    private val _uiState = MutableStateFlow(
+        AeroDeskUiState(personalization = personalizationPrefs.load())
+    )
+    val uiState: StateFlow<AeroDeskUiState> = _uiState.asStateFlow()
+
+    private var telemetryJob: Job? = null
+    private var nextZIndex = 2
+    private var viewportWidthDp: Float = 800f
+    private var viewportHeightDp: Float = 400f
+
+    fun initialize() {
+        val bootStartMs = System.currentTimeMillis()
+        scope.launch {
+            _uiState.update { it.copy(bootProgress = 0.25f) }
+            workspaceFs.ensureInitialized()
+            refreshPhoneStorageStatus()
+            refreshDesktopFolders()
+            navigateExplorer(ExplorerLocation.THIS_PC, pushHistory = false)
+
+            _uiState.update { it.copy(bootProgress = 0.50f) }
+            startHostBridge()
+            loadRuntimeManifest()
+
+            _uiState.update { it.copy(bootProgress = 0.75f) }
+            refreshProfileAwait()
+            refreshAndroidApps()
+            startTelemetryPolling()
+
+            _uiState.update { it.copy(bootProgress = 1.0f) }
+            val elapsed = System.currentTimeMillis() - bootStartMs
+            val minSplashMs = 1_050L
+            if (elapsed < minSplashMs) {
+                delay(minSplashMs - elapsed)
+            }
+            _uiState.update { it.copy(isBootSplashVisible = false) }
+        }
+    }
+
+    private suspend fun refreshProfileAwait() {
+        val forceUnrooted = _uiState.value.forceUnrootedTestMode
+        _uiState.update { it.copy(isProfiling = true) }
+
+        val snapshot = privilegeManager.recheckPrivilege(forceUnrootedTestMode = forceUnrooted)
+        hostBridgeDaemon.updatePrivilegeProvider(snapshot.activeProvider)
+
+        val profile = profiler.profile(
+            rootGrantVerified = snapshot.rootStatus.granted,
+            shizukuAvailable = snapshot.shizukuStatus.granted,
+            forceUnrootedTestMode = forceUnrooted
+        )
+        val freeform = freeformHelper.readSettings(forceUnrooted)
+
+        val cards = backends.map { backend ->
+            val supported = backend.supports(profile)
+            val prepared = runCatching { backend.prepare(profile) }.getOrNull()
+            BackendCardState(
+                backend = backend,
+                running = backend.isRunning(),
+                supported = supported,
+                prepareResult = prepared
+            )
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                isProfiling = false,
+                profile = profile,
+                privilegeSnapshot = snapshot,
+                freeformReadiness = freeform,
+                backendCards = cards,
+                notifications = buildNotifications(profile, state.telemetry)
+            )
+        }
+    }
+
+    fun shutdown() {
+        telemetryJob?.cancel()
+        stopAllEmbeddedSessions()
+        hostBridgeDaemon.stop()
+    }
+
+    fun getEmbeddedSession(sessionId: String?): VirtualDisplaySession? {
+        if (sessionId.isNullOrBlank()) return null
+        return activeEmbeddedSessions[sessionId]
+    }
+
+    fun updateViewportSize(widthDp: Float, heightDp: Float) {
+        if (widthDp > 0f && heightDp > 0f) {
+            viewportWidthDp = widthDp
+            viewportHeightDp = heightDp
+        }
+    }
+
+    // Android Apps Launcher & Freeform Mode
+    fun refreshAndroidApps() {
+        scope.launch {
+            val apps = androidAppsRepo.loadLaunchableApps()
+            _uiState.update { it.copy(androidApps = apps, androidAppsLoading = false) }
+        }
+    }
+
+    suspend fun loadAndroidAppIcon(packageName: String): ImageBitmap? {
+        return androidAppsRepo.loadIcon(packageName)
+    }
+
+    fun setAndroidAppLaunchMode(mode: AndroidAppLaunchMode) {
+        updatePersonalization { it.copy(androidAppLaunchMode = mode) }
+    }
+
+    fun setMaxEmbeddedWindows(limit: Int) {
+        updatePersonalization { it.copy(maxEmbeddedWindows = limit.coerceAtLeast(0)) }
+    }
+
+    fun setEmbeddedTargetFps(fps: Int) {
+        val normalized = if (fps == 60) 60 else 30
+        updatePersonalization { it.copy(embeddedTargetFps = normalized) }
+        syncEmbeddedFocusAndThrottling()
+    }
+
+    fun launchAndroidAppDirect(packageName: String) {
+        androidAppsRepo.launchApp(packageName)
+        dismissOverlays()
+    }
+
+    fun injectEmbeddedTap(displayId: Int, normX: Float, normY: Float) {
+        if (displayId <= 0) return
+        val xPx = (normX * EMBEDDED_WIDTH_PX).toInt().coerceIn(0, EMBEDDED_WIDTH_PX - 1)
+        val yPx = (normY * EMBEDDED_HEIGHT_PX).toInt().coerceIn(0, EMBEDDED_HEIGHT_PX - 1)
+        scope.launch {
+            freeformHelper.injectDisplayTap(
+                displayId = displayId,
+                xPx = xPx,
+                yPx = yPx,
+                forceUnrootedTestMode = _uiState.value.forceUnrootedTestMode
+            )
+        }
+    }
+
+    fun setFreeformPolicyEnabled(enabled: Boolean) {
+        scope.launch {
+            val forceUnrooted = _uiState.value.forceUnrootedTestMode
+            val res = freeformHelper.setFreeformEnabled(enabled, forceUnrooted)
+            res.onSuccess { readiness ->
+                _uiState.update {
+                    it.copy(
+                        freeformReadiness = readiness,
+                        androidLaunchNotice = "System freeform settings updated (${readiness.detail})."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(androidLaunchNotice = err.message ?: "Could not update freeform flags.")
+                }
+            }
+        }
+    }
+
+    fun launchAndroidApp(packageName: String, activityName: String? = null) {
+        val state = _uiState.value
+        val mode = state.personalization.androidAppLaunchMode
+        val activeKind = state.privilegeSnapshot?.activeProvider?.kind ?: PrivilegeKind.STANDARD
+
+        if (mode == AndroidAppLaunchMode.EMBEDDED_VIRTUAL_DISPLAY) {
+            launchEmbeddedAndroidApp(packageName, activityName)
+            return
+        }
+
+        // FREEFORM_WINDOW: never capped by RAM tier (unlimited concurrent windows)
+        if (mode == AndroidAppLaunchMode.PC_FREEFORM) {
+            val bounds = androidAppsRepo.computeCenteredWindowBoundsPx()
+            if (activeKind != PrivilegeKind.STANDARD) {
+                scope.launch {
+                    val res = freeformHelper.launchPackageFreeform(
+                        packageName = packageName,
+                        activityName = activityName,
+                        left = bounds.left,
+                        top = bounds.top,
+                        right = bounds.right,
+                        bottom = bounds.bottom,
+                        forceUnrootedTestMode = state.forceUnrootedTestMode
+                    )
+                    if (res.exitCode == 0) {
+                        _uiState.update {
+                            it.copy(androidLaunchNotice = "Launched $packageName in PC Freeform Window via ${activeKind.name}.")
+                        }
+                        dismissOverlays()
+                    } else {
+                        androidAppsRepo.launchApp(packageName, bounds)
+                        _uiState.update {
+                            it.copy(androidLaunchNotice = "Freeform shell fallback (${res.stderr.ifBlank { "exit ${res.exitCode}" }}); launched via ActivityOptions.")
+                        }
+                        dismissOverlays()
+                    }
+                }
+                return
+            } else {
+                androidAppsRepo.launchApp(packageName, bounds)
+                _uiState.update {
+                    it.copy(androidLaunchNotice = "True PC Freeform requires Root or Shizuku; launched $packageName with ActivityOptions fallback.")
+                }
+                dismissOverlays()
+                return
+            }
+        }
+
+        androidAppsRepo.launchApp(packageName).onSuccess {
+            _uiState.update { it.copy(androidLaunchNotice = null) }
+            dismissOverlays()
+        }
+    }
+
+    private fun launchEmbeddedAndroidApp(packageName: String, activityName: String?) {
+        val state = _uiState.value
+        val userCap = state.personalization.maxEmbeddedWindows
+        if (userCap > 0 && activeEmbeddedSessions.size >= userCap) {
+            _uiState.update {
+                it.copy(
+                    androidLaunchNotice = "User-configured Max Embedded Windows ($userCap) reached. Set to Unlimited in Settings -> Apps to open more."
+                )
+            }
+            return
+        }
+
+        val appLabel = state.androidApps.firstOrNull { it.packageName == packageName }?.label ?: packageName
+        val sessionId = "${System.currentTimeMillis()}_${activeEmbeddedSessions.size + 1}"
+        val targetFps = state.personalization.embeddedTargetFps
+        val session = VirtualDisplaySession(
+            context = appContext,
+            sessionId = sessionId,
+            packageName = packageName,
+            appLabel = appLabel,
+            widthPx = EMBEDDED_WIDTH_PX,
+            heightPx = EMBEDDED_HEIGHT_PX,
+            initialFps = targetFps
+        )
+
+        val startRes = session.start()
+        if (startRes.isFailure) {
+            session.stop()
+            _uiState.update {
+                it.copy(androidLaunchNotice = "Embedded VirtualDisplay error: ${startRes.exceptionOrNull()?.message}")
+            }
+            return
+        }
+
+        val displayId = startRes.getOrThrow()
+        activeEmbeddedSessions[sessionId] = session
+        embeddedCollectors[sessionId] = scope.launch {
+            session.state.collect { vdState ->
+                _uiState.update { s ->
+                    s.copy(embeddedSessions = s.embeddedSessions + (sessionId to vdState))
+                }
+            }
+        }
+
+        val compactLandscape = viewportHeightDp < 520f
+        val z = nextZIndex++
+        val offset = (_uiState.value.windows.size % 5) * 20f
+        val win = DesktopWindow(
+            id = "win-vd-$sessionId",
+            kind = WindowKind.ANDROID_EMBEDDED,
+            title = appLabel,
+            xDp = 24f + offset,
+            yDp = 16f + offset,
+            widthDp = (viewportWidthDp * 0.68f).coerceIn(320f, 640f),
+            heightDp = (viewportHeightDp * 0.78f).coerceIn(220f, 440f),
+            maximized = compactLandscape,
+            snapLayout = if (compactLandscape) SnapLayout.FULL else SnapLayout.NONE,
+            zIndex = z,
+            embeddedSessionId = sessionId
+        )
+
+        _uiState.update { s ->
+            s.copy(
+                windows = s.windows + win,
+                startMenuOpen = false,
+                startPowerMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false
+            )
+        }
+        syncEmbeddedFocusAndThrottling()
+
+        scope.launch {
+            val activeKind = _uiState.value.privilegeSnapshot?.activeProvider?.kind ?: PrivilegeKind.STANDARD
+            if (activeKind != PrivilegeKind.STANDARD) {
+                val res = freeformHelper.launchPackageOnDisplay(
+                    packageName = packageName,
+                    activityName = activityName,
+                    displayId = displayId,
+                    forceUnrootedTestMode = _uiState.value.forceUnrootedTestMode
+                )
+                if (res.exitCode != 0) {
+                    androidAppsRepo.launchAppOnDisplay(packageName, displayId).onFailure { err ->
+                        session.setStatusDetail("Display #$displayId ready; launch blocked (${err.message}). Tap Pop Out for Freeform.")
+                    }
+                }
+            } else {
+                androidAppsRepo.launchAppOnDisplay(packageName, displayId).onFailure {
+                    session.setStatusDetail("Display #$displayId (${session.state.value.encoderKind.label}) ready; launching 3rd-party apps inside VirtualDisplay requires Root/Shizuku. Tap Pop Out for ActivityOptions.")
+                }
+            }
+        }
+    }
+
+    private fun stopEmbeddedSession(sessionId: String?) {
+        if (sessionId.isNullOrBlank()) return
+        embeddedCollectors.remove(sessionId)?.cancel()
+        activeEmbeddedSessions.remove(sessionId)?.stop()
+        _uiState.update { s -> s.copy(embeddedSessions = s.embeddedSessions - sessionId) }
+    }
+
+    private fun stopAllEmbeddedSessions() {
+        embeddedCollectors.values.forEach { it.cancel() }
+        embeddedCollectors.clear()
+        activeEmbeddedSessions.values.forEach { it.stop() }
+        activeEmbeddedSessions.clear()
+        _uiState.update { s -> s.copy(embeddedSessions = emptyMap()) }
+    }
+
+    private fun syncEmbeddedFocusAndThrottling() {
+        val state = _uiState.value
+        val focusedId = state.windows.filterNot { it.minimized }.maxByOrNull { it.zIndex }?.id
+        val configuredFps = state.personalization.embeddedTargetFps
+        state.windows.forEach { win ->
+            val sessionId = win.embeddedSessionId ?: return@forEach
+            val session = activeEmbeddedSessions[sessionId] ?: return@forEach
+            session.updateWindowFocusState(
+                isFocused = win.id == focusedId && !win.minimized,
+                isMinimized = win.minimized,
+                configuredFps = configuredFps
+            )
+        }
+    }
+
+    fun openAndroidAppInfo(packageName: String) {
+        androidAppsRepo.openAppInfo(packageName).onSuccess {
+            dismissOverlays()
+        }
+    }
+
+    fun togglePinAndroidApp(packageName: String) {
+        updatePersonalization { p ->
+            val next = p.pinnedAndroidPackages.toMutableSet()
+            if (!next.add(packageName)) {
+                next.remove(packageName)
+            }
+            p.copy(pinnedAndroidPackages = next)
+        }
+    }
+
+    fun setStartMenuTab(tab: StartMenuTab) {
+        _uiState.update { it.copy(startMenuTab = tab) }
+    }
+
+    // Phone Storage Permission
+    fun refreshPhoneStorageStatus() {
+        val granted = phoneStorage.hasAllFilesAccess()
+        val prev = _uiState.value.hasPhoneStoragePermission
+        _uiState.update {
+            it.copy(
+                hasPhoneStoragePermission = granted,
+                externalStorageSummary = if (granted) {
+                    "Full Phone Storage (D:) access granted"
+                } else {
+                    "Phone Storage restricted (tap Grant Access in D: or Settings)"
+                }
+            )
+        }
+        if (granted && (!prev || _uiState.value.explorerLocation == ExplorerLocation.PHONE_STORAGE)) {
+            refreshExplorer()
+        }
+    }
+
+    fun openPhoneStorageSettings() {
+        phoneStorage.openAllFilesSettings()
+    }
+
+    private fun startHostBridge() {
+        val result = hostBridgeDaemon.start()
+        val token = hostBridgeDaemon.sessionTokenHex
+        val masked = if (token.length >= 12) {
+            "${token.take(6)}••••${token.takeLast(6)} (256-bit)"
+        } else {
+            "Session token active"
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                hostBridgeRunning = result.isSuccess && hostBridgeDaemon.isRunning(),
+                hostBridgeSocketPath = hostBridgeDaemon.socketFile.absolutePath,
+                hostBridgeTokenPreview = masked,
+                hostBridgeLog = state.hostBridgeLog + if (result.isSuccess) {
+                    "Daemon listening on ${hostBridgeDaemon.socketFile.absolutePath}"
+                } else {
+                    "Daemon start error: ${result.exceptionOrNull()?.message}"
+                }
+            )
+        }
+
+        scope.launch {
+            hostBridgeClient.call("process.fix_limits").onSuccess { json ->
+                val guide = json.optJSONObject("result")?.optString("guideText").orEmpty()
+                if (guide.isNotEmpty()) {
+                    _uiState.update { it.copy(phantomProcessGuide = guide) }
+                }
+            }
+        }
+    }
+
+    private fun startTelemetryPolling() {
+        telemetryJob?.cancel()
+        telemetryJob = scope.launch {
+            while (isActive) {
+                val snapshot = runCatching { TelemetryCollector.collect(appContext) }.getOrNull()
+                if (snapshot != null) {
+                    val usedRatio = if (snapshot.totalRamMb > 0L) {
+                        ((snapshot.totalRamMb - snapshot.availableRamMb).toFloat() / snapshot.totalRamMb.toFloat())
+                            .coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    val usedBytes = workspaceFs.usedWorkspaceBytes()
+                    val lowRam = snapshot.availableRamMb in 1L until LOW_RAM_WARNING_MB
+                    _uiState.update { state ->
+                        val nextHistory = (state.ramHistory + usedRatio).takeLast(24)
+                        state.copy(
+                            telemetry = snapshot,
+                            isLowMemoryWarning = lowRam,
+                            ramHistory = nextHistory,
+                            workspaceUsedBytes = usedBytes,
+                            notifications = buildNotifications(state.profile, snapshot)
+                        )
+                    }
+                }
+                delay(2_500L)
+            }
+        }
+    }
+
+    private fun buildNotifications(
+        profile: DeviceProfile?,
+        telemetry: TelemetrySnapshot?
+    ): List<AeroNotification> {
+        val list = mutableListOf<AeroNotification>()
+        val freeMb = telemetry?.freeStorageMb ?: profile?.freeInternalStorageMb ?: Long.MAX_VALUE
+        if (freeMb in 0L until StorageFormatter.LOW_STORAGE_THRESHOLD_MB) {
+            list.add(
+                AeroNotification(
+                    id = "low-storage",
+                    title = "Low Internal Storage",
+                    detail = "Only ${StorageFormatter.formatMb(freeMb)} free on internal storage (< 20.0 GiB).",
+                    severity = NotificationSeverity.WARNING
+                )
+            )
+        }
+        val freeRamMb = telemetry?.availableRamMb ?: Long.MAX_VALUE
+        if (freeRamMb in 1L until LOW_RAM_WARNING_MB) {
+            list.add(
+                AeroNotification(
+                    id = "low-ram",
+                    title = "Low Free Memory (< 1024 MiB)",
+                    detail = "Only ${StorageFormatter.formatMb(freeRamMb)} RAM free. Unfocused windows are auto-throttled to 5 fps.",
+                    severity = NotificationSeverity.WARNING
+                )
+            )
+        }
+        if (profile?.needsPhantomProcessNotice == true) {
+            list.add(
+                AeroNotification(
+                    id = "phantom-process",
+                    title = "Background Process Limit Advisory",
+                    detail = "Android ${profile.androidRelease} non-root: view Phantom Process Killer mitigation in Settings -> Privacy & security.",
+                    severity = NotificationSeverity.INFO
+                )
+            )
+        }
+        if (list.isEmpty()) {
+            list.add(
+                AeroNotification(
+                    id = "all-clear",
+                    title = "System Healthy",
+                    detail = "AeroDesk desktop shell and local Host Bridge are running normally.",
+                    severity = NotificationSeverity.INFO
+                )
+            )
+        }
+        return list
+    }
+
+    private fun loadRuntimeManifest() {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                appContext.assets.open("packs.json").bufferedReader().use { it.readText() }
+            }.mapCatching { raw ->
+                packManager.parseManifest(raw)
+            }.onSuccess { manifest ->
+                val stateMap = manifest.packs.associate { p ->
+                    p.id to packManager.getPackState(appContext, p.id)
+                }
+                _uiState.update {
+                    it.copy(
+                        packManifest = manifest,
+                        manifestError = null,
+                        packStates = stateMap
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(manifestError = err.message ?: "Failed to load packs.json")
+                }
+            }
+        }
+    }
+
+    fun refreshPackStates() {
+        val manifest = _uiState.value.packManifest ?: return
+        val updated = manifest.packs.associate { p ->
+            p.id to packManager.getPackState(appContext, p.id)
+        }
+        _uiState.update { it.copy(packStates = updated) }
+    }
+
+    fun downloadAndVerifyPack(pack: RuntimePack) {
+        val cancelFlag = AtomicBoolean(false)
+        packCancelFlags[pack.id] = cancelFlag
+        scope.launch {
+            _uiState.update {
+                it.copy(
+                    packStatusMessages = it.packStatusMessages + (pack.id to "Checking storage & manifest...")
+                )
+            }
+            val dl = packManager.downloadPack(
+                context = appContext,
+                pack = pack,
+                isCancelled = { cancelFlag.get() },
+                onProgress = { progress ->
+                    _uiState.update { s ->
+                        s.copy(packProgress = s.packProgress + (pack.id to progress))
+                    }
+                }
+            )
+            if (dl.success) {
+                val install = packManager.installDownloadedPack(
+                    context = appContext,
+                    pack = pack,
+                    onProgress = { progress ->
+                        _uiState.update { s ->
+                            s.copy(packProgress = s.packProgress + (pack.id to progress))
+                        }
+                    }
+                )
+                _uiState.update { s ->
+                    s.copy(
+                        packStatusMessages = s.packStatusMessages + (pack.id to install.message),
+                        packProgress = s.packProgress - pack.id
+                    )
+                }
+            } else {
+                _uiState.update { s ->
+                    s.copy(
+                        packStatusMessages = s.packStatusMessages + (pack.id to dl.message),
+                        packProgress = s.packProgress - pack.id
+                    )
+                }
+            }
+            packCancelFlags.remove(pack.id)
+            refreshPackStates()
+            refreshBackendCardsOnly()
+        }
+    }
+
+    fun cancelPackDownload(packId: String) {
+        packCancelFlags[packId]?.set(true)
+    }
+
+    fun importLocalPackArchive(pack: RuntimePack, uri: Uri, optionalSha256: String? = null) {
+        scope.launch {
+            val fileName = resolveDisplayName(uri)
+            _uiState.update {
+                it.copy(
+                    packStatusMessages = it.packStatusMessages + (pack.id to "Importing '$fileName'...")
+                )
+            }
+            val res = packManager.importLocalPack(
+                context = appContext,
+                inputStreamFactory = { appContext.contentResolver.openInputStream(uri) },
+                originalFileName = fileName,
+                pack = pack,
+                expectedSha256Override = optionalSha256,
+                onProgress = { progress ->
+                    _uiState.update { s ->
+                        s.copy(packProgress = s.packProgress + (pack.id to progress))
+                    }
+                }
+            )
+            _uiState.update { s ->
+                s.copy(
+                    packStatusMessages = s.packStatusMessages + (pack.id to res.message),
+                    packProgress = s.packProgress - pack.id
+                )
+            }
+            refreshPackStates()
+            refreshBackendCardsOnly()
+        }
+    }
+
+    fun deletePack(packId: String) {
+        scope.launch(Dispatchers.IO) {
+            packManager.deletePack(appContext, packId)
+            _uiState.update { s ->
+                s.copy(
+                    packStatusMessages = s.packStatusMessages + (packId to "Deleted pack and staging archives.")
+                )
+            }
+            refreshPackStates()
+            refreshBackendCardsOnly()
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val name = cursor.getString(idx)
+                            if (!name.isNullOrBlank()) return name
+                        }
+                    }
+                }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "pack.tar.gz"
+    }
+
+    fun refreshProfile() {
+        scope.launch {
+            refreshProfileAwait()
+        }
+    }
+
+    private fun refreshBackendCardsOnly() {
+        val profile = _uiState.value.profile ?: return
+        scope.launch {
+            val cards = backends.map { backend ->
+                val prev = _uiState.value.backendCards.firstOrNull { it.backend.id == backend.id }
+                val prepared = runCatching { backend.prepare(profile) }.getOrNull()
+                BackendCardState(
+                    backend = backend,
+                    supported = backend.supports(profile),
+                    running = backend.isRunning(),
+                    prepareResult = prepared,
+                    lastLaunchMessage = prev?.lastLaunchMessage
+                )
+            }
+            _uiState.update { it.copy(backendCards = cards) }
+        }
+    }
+
+    fun recheckPrivilege() {
+        refreshProfile()
+    }
+
+    fun setForceUnrootedTestMode(enabled: Boolean) {
+        _uiState.update { it.copy(forceUnrootedTestMode = enabled) }
+        refreshProfile()
+    }
+
+    fun setHostBridgeShellExecEnabled(enabled: Boolean) {
+        hostBridgeDaemon.setShellExecEnabled(enabled)
+        _uiState.update { state ->
+            state.copy(
+                hostBridgeShellExecEnabled = enabled,
+                hostBridgeLog = (state.hostBridgeLog + "shell.exec ${if (enabled) "ENABLED" else "DISABLED"}")
+                    .takeLast(20)
+            )
+        }
+    }
+
+    fun runHostBridgeRpcTest(method: String, params: JSONObject = JSONObject()) {
+        scope.launch {
+            val result = hostBridgeClient.call(method, params)
+            val entry = result.fold(
+                onSuccess = { json -> "$method -> $json" },
+                onFailure = { err -> "$method FAILED: ${err.message}" }
+            )
+            _uiState.update { state ->
+                state.copy(hostBridgeLog = (state.hostBridgeLog + entry).takeLast(20))
+            }
+        }
+    }
+
+    // Personalization updates
+    fun updatePersonalization(transform: (PersonalizationState) -> PersonalizationState) {
+        _uiState.update { state ->
+            val updated = transform(state.personalization)
+            personalizationPrefs.save(updated)
+            state.copy(personalization = updated)
+        }
+    }
+
+    fun importCustomWallpaper(uri: Uri) {
+        scope.launch(Dispatchers.IO) {
+            personalizationPrefs.importCustomWallpaper(uri).onSuccess { path ->
+                updatePersonalization {
+                    it.copy(
+                        wallpaperPreset = WallpaperPreset.CUSTOM_IMAGE,
+                        customWallpaperPath = path
+                    )
+                }
+            }
+        }
+    }
+
+    // Desktop icons & sorting
+    fun refreshDesktopFolders() {
+        val entries = workspaceFs.list("Desktop").getOrDefault(emptyList())
+        _uiState.update { state ->
+            state.copy(desktopFolders = sortEntries(entries, state.desktopSortMode))
+        }
+    }
+
+    fun setDesktopSortMode(mode: DesktopSortMode) {
+        _uiState.update { state ->
+            state.copy(
+                desktopSortMode = mode,
+                desktopFolders = sortEntries(state.desktopFolders, mode)
+            )
+        }
+    }
+
+    fun selectDesktopItem(id: String?) {
+        _uiState.update { it.copy(selectedDesktopId = id) }
+    }
+
+    fun createDesktopFolder(name: String) {
+        workspaceFs.createFolder("Desktop", name).onSuccess {
+            refreshDesktopFolders()
+            if (_uiState.value.explorerLocation == ExplorerLocation.DESKTOP) {
+                refreshExplorer()
+            }
+        }
+    }
+
+    // Flyouts, Start Menu, Task View, Lock Screen
+    fun toggleStartMenu(focusSearch: Boolean = false) {
+        _uiState.update {
+            val nextOpen = if (focusSearch && !it.startMenuOpen) true else !it.startMenuOpen
+            it.copy(
+                startMenuOpen = nextOpen,
+                startSearchFocused = focusSearch && nextOpen,
+                startPowerMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false
+            )
+        }
+    }
+
+    fun setStartSearchQuery(query: String) {
+        _uiState.update { it.copy(startSearchQuery = query) }
+    }
+
+    fun toggleStartAllApps() {
+        _uiState.update { it.copy(startShowAllApps = !it.startShowAllApps) }
+    }
+
+    fun toggleStartPowerMenu() {
+        _uiState.update { it.copy(startPowerMenuOpen = !it.startPowerMenuOpen) }
+    }
+
+    fun toggleTaskView() {
+        _uiState.update {
+            it.copy(
+                taskViewOpen = !it.taskViewOpen,
+                startMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false
+            )
+        }
+    }
+
+    fun toggleQuickSettings() {
+        _uiState.update {
+            it.copy(
+                quickSettingsOpen = !it.quickSettingsOpen,
+                startMenuOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false
+            )
+        }
+    }
+
+    fun toggleCalendarFlyout() {
+        _uiState.update {
+            it.copy(
+                calendarFlyoutOpen = !it.calendarFlyoutOpen,
+                startMenuOpen = false,
+                quickSettingsOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false
+            )
+        }
+    }
+
+    fun toggleHiddenTray() {
+        _uiState.update {
+            it.copy(
+                hiddenTrayOpen = !it.hiddenTrayOpen,
+                startMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                taskViewOpen = false
+            )
+        }
+    }
+
+    fun dismissOverlays() {
+        _uiState.update {
+            it.copy(
+                startMenuOpen = false,
+                startSearchFocused = false,
+                startPowerMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false,
+                selectedDesktopId = null
+            )
+        }
+    }
+
+    fun lockScreen() {
+        dismissOverlays()
+        _uiState.update { it.copy(isLocked = true) }
+    }
+
+    fun unlockScreen() {
+        _uiState.update { it.copy(isLocked = false) }
+    }
+
+    fun restartShell() {
+        stopAllEmbeddedSessions()
+        _uiState.update {
+            it.copy(
+                windows = emptyList(),
+                startMenuOpen = false,
+                startPowerMenuOpen = false,
+                taskViewOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false
+            )
+        }
+        refreshDesktopFolders()
+        refreshAndroidApps()
+        refreshProfile()
+    }
+
+    fun exitAeroDesk() {
+        onRequestExit()
+    }
+
+    // Window Management
+    fun openWindow(
+        kind: WindowKind,
+        explorerTarget: ExplorerLocation? = null,
+        explorerRelPath: String? = null,
+        settingsCategory: SettingsCategory? = null
+    ) {
+        if (kind == WindowKind.EXPLORER && explorerTarget != null) {
+            navigateExplorer(explorerTarget, explorerRelPath, pushHistory = true)
+        }
+        if (kind == WindowKind.SETTINGS && settingsCategory != null) {
+            _uiState.update { it.copy(settingsCategory = settingsCategory) }
+        }
+
+        val compactLandscape = viewportHeightDp < 520f
+        _uiState.update { state ->
+            val z = nextZIndex++
+            val existing = if (kind == WindowKind.ANDROID_EMBEDDED) {
+                null
+            } else {
+                state.windows.firstOrNull { it.kind == kind }
+            }
+            val updatedTitle = when {
+                kind == WindowKind.EXPLORER && explorerTarget != null -> explorerTarget.label
+                else -> kind.defaultTitle
+            }
+
+            val updatedWindows = if (existing != null) {
+                state.windows.map {
+                    if (it.id == existing.id) {
+                        it.copy(title = updatedTitle, minimized = false, zIndex = z)
+                    } else {
+                        it
+                    }
+                }
+            } else {
+                val offset = (state.windows.size % 4) * 22f
+                val defaultW = (viewportWidthDp * 0.72f).coerceIn(320f, 680f)
+                val defaultH = (viewportHeightDp * 0.80f).coerceIn(240f, 480f)
+                val created = DesktopWindow(
+                    id = "win-${kind.name.lowercase()}",
+                    kind = kind,
+                    title = updatedTitle,
+                    xDp = 20f + offset,
+                    yDp = 16f + offset,
+                    widthDp = defaultW,
+                    heightDp = defaultH,
+                    maximized = compactLandscape,
+                    snapLayout = if (compactLandscape) SnapLayout.FULL else SnapLayout.NONE,
+                    zIndex = z
+                )
+                state.windows + created
+            }
+
+            val recEntry = RecommendedItem(
+                title = updatedTitle,
+                subtitle = if (kind == WindowKind.EXPLORER) "File Explorer" else "AeroDesk App",
+                windowKind = kind,
+                explorerLocation = explorerTarget
+            )
+            val updatedRecommended = (listOf(recEntry) + state.recommendedItems
+                .filterNot { it.title == recEntry.title }).take(5)
+
+            state.copy(
+                windows = updatedWindows,
+                recommendedItems = updatedRecommended,
+                startMenuOpen = false,
+                startPowerMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false,
+                allMinimizedBeforeShowDesktop = false
+            )
+        }
+        syncEmbeddedFocusAndThrottling()
+    }
+
+    fun openWorkspaceFolderInExplorer(relPath: String) {
+        val loc = when {
+            relPath == "Desktop" || relPath.startsWith("Desktop/") -> ExplorerLocation.DESKTOP
+            relPath == "Downloads" || relPath.startsWith("Downloads/") -> ExplorerLocation.DOWNLOADS
+            relPath == "Documents" || relPath.startsWith("Documents/") -> ExplorerLocation.DOCUMENTS
+            relPath == "Pictures" || relPath.startsWith("Pictures/") -> ExplorerLocation.PICTURES
+            relPath == "RecycleBin" || relPath.startsWith("RecycleBin/") -> ExplorerLocation.RECYCLE_BIN
+            else -> ExplorerLocation.DESKTOP
+        }
+        openWindow(WindowKind.EXPLORER, explorerTarget = loc, explorerRelPath = relPath)
+    }
+
+    fun focusOrToggleWindowFromTaskbar(kind: WindowKind) {
+        val existing = _uiState.value.windows.firstOrNull { it.kind == kind }
+        if (existing == null) {
+            openWindow(kind)
+            return
+        }
+        val topVisible = _uiState.value.windows
+            .filterNot { it.minimized }
+            .maxByOrNull { it.zIndex }
+        if (!existing.minimized && topVisible?.id == existing.id) {
+            toggleMinimize(existing.id)
+        } else {
+            focusWindow(existing.id)
+        }
+    }
+
+    fun focusWindow(id: String) {
+        val z = nextZIndex++
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.map {
+                    if (it.id == id) it.copy(minimized = false, zIndex = z) else it
+                },
+                startMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false
+            )
+        }
+        syncEmbeddedFocusAndThrottling()
+    }
+
+    fun closeWindow(id: String) {
+        val win = _uiState.value.windows.firstOrNull { it.id == id }
+        stopEmbeddedSession(win?.embeddedSessionId)
+        _uiState.update { state ->
+            state.copy(windows = state.windows.filterNot { it.id == id })
+        }
+        syncEmbeddedFocusAndThrottling()
+    }
+
+    fun closeAllWindows() {
+        stopAllEmbeddedSessions()
+        _uiState.update { it.copy(windows = emptyList(), taskViewOpen = false) }
+    }
+
+    fun toggleMinimize(id: String) {
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.map {
+                    if (it.id == id) it.copy(minimized = !it.minimized) else it
+                }
+            )
+        }
+        syncEmbeddedFocusAndThrottling()
+    }
+
+    fun toggleMaximize(id: String) {
+        val z = nextZIndex++
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.map {
+                    if (it.id == id) {
+                        val nextMax = !it.maximized
+                        it.copy(
+                            maximized = nextMax,
+                            snapLayout = if (nextMax) SnapLayout.FULL else SnapLayout.NONE,
+                            minimized = false,
+                            zIndex = z
+                        )
+                    } else {
+                        it
+                    }
+                }
+            )
+        }
+        syncEmbeddedFocusAndThrottling()
+    }
+
+    fun snapWindow(id: String, layout: SnapLayout, workW: Float, workH: Float) {
+        val z = nextZIndex++
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.map { win ->
+                    if (win.id != id) return@map win
+                    when (layout) {
+                        SnapLayout.FULL -> win.copy(
+                            maximized = true,
+                            snapLayout = SnapLayout.FULL,
+                            minimized = false,
+                            zIndex = z
+                        )
+                        SnapLayout.LEFT_HALF -> win.copy(
+                            maximized = false,
+                            snapLayout = SnapLayout.LEFT_HALF,
+                            xDp = 0f,
+                            yDp = 0f,
+                            widthDp = (workW / 2f).coerceAtLeast(260f),
+                            heightDp = workH.coerceAtLeast(200f),
+                            minimized = false,
+                            zIndex = z
+                        )
+                        SnapLayout.RIGHT_HALF -> {
+                            val w = (workW / 2f).coerceAtLeast(260f)
+                            win.copy(
+                                maximized = false,
+                                snapLayout = SnapLayout.RIGHT_HALF,
+                                xDp = (workW - w).coerceAtLeast(0f),
+                                yDp = 0f,
+                                widthDp = w,
+                                heightDp = workH.coerceAtLeast(200f),
+                                minimized = false,
+                                zIndex = z
+                            )
+                        }
+                        SnapLayout.TOP_LEFT -> win.copy(
+                            maximized = false,
+                            snapLayout = SnapLayout.TOP_LEFT,
+                            xDp = 0f,
+                            yDp = 0f,
+                            widthDp = (workW / 2f).coerceAtLeast(260f),
+                            heightDp = (workH / 2f).coerceAtLeast(180f),
+                            minimized = false,
+                            zIndex = z
+                        )
+                        SnapLayout.BOTTOM_RIGHT -> {
+                            val w = (workW / 2f).coerceAtLeast(260f)
+                            val h = (workH / 2f).coerceAtLeast(180f)
+                            win.copy(
+                                maximized = false,
+                                snapLayout = SnapLayout.BOTTOM_RIGHT,
+                                xDp = (workW - w).coerceAtLeast(0f),
+                                yDp = (workH - h).coerceAtLeast(0f),
+                                widthDp = w,
+                                heightDp = h,
+                                minimized = false,
+                                zIndex = z
+                            )
+                        }
+                        SnapLayout.NONE -> win.copy(
+                            maximized = false,
+                            snapLayout = SnapLayout.NONE,
+                            minimized = false,
+                            zIndex = z
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun moveWindow(id: String, deltaXDp: Float, deltaYDp: Float, workW: Float, workH: Float) {
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.map { win ->
+                    if (win.id == id && !win.maximized) {
+                        val maxX = (workW - 120f).coerceAtLeast(0f)
+                        val maxY = (workH - 48f).coerceAtLeast(0f)
+                        win.copy(
+                            xDp = (win.xDp + deltaXDp).coerceIn(0f, maxX),
+                            yDp = (win.yDp + deltaYDp).coerceIn(0f, maxY),
+                            snapLayout = SnapLayout.NONE
+                        )
+                    } else {
+                        win
+                    }
+                }
+            )
+        }
+    }
+
+    fun resizeWindow(id: String, deltaWDp: Float, deltaHDp: Float, workW: Float, workH: Float) {
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.map { win ->
+                    if (win.id == id && !win.maximized) {
+                        val maxW = (workW - win.xDp).coerceAtLeast(260f)
+                        val maxH = (workH - win.yDp).coerceAtLeast(190f)
+                        win.copy(
+                            widthDp = (win.widthDp + deltaWDp).coerceIn(260f, maxW),
+                            heightDp = (win.heightDp + deltaHDp).coerceIn(190f, maxH),
+                            snapLayout = SnapLayout.NONE
+                        )
+                    } else {
+                        win
+                    }
+                }
+            )
+        }
+    }
+
+    fun toggleShowDesktop() {
+        _uiState.update { state ->
+            val anyVisible = state.windows.any { !it.minimized }
+            if (anyVisible) {
+                state.copy(
+                    windows = state.windows.map { it.copy(minimized = true) },
+                    allMinimizedBeforeShowDesktop = true,
+                    startMenuOpen = false,
+                    quickSettingsOpen = false,
+                    calendarFlyoutOpen = false,
+                    hiddenTrayOpen = false,
+                    taskViewOpen = false
+                )
+            } else {
+                state.copy(
+                    windows = state.windows.map { it.copy(minimized = false) },
+                    allMinimizedBeforeShowDesktop = false
+                )
+            }
+        }
+        syncEmbeddedFocusAndThrottling()
+    }
+
+    fun resetWindowLayout() {
+        val compact = viewportHeightDp < 520f
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.mapIndexed { idx, win ->
+                    val offset = (idx % 4) * 24f
+                    win.copy(
+                        xDp = 20f + offset,
+                        yDp = 16f + offset,
+                        widthDp = (viewportWidthDp * 0.72f).coerceIn(320f, 680f),
+                        heightDp = (viewportHeightDp * 0.80f).coerceIn(240f, 480f),
+                        maximized = compact,
+                        snapLayout = if (compact) SnapLayout.FULL else SnapLayout.NONE,
+                        minimized = false
+                    )
+                }
+            )
+        }
+    }
+
+    // File Explorer operations (Workspace + Phone Storage D:)
+    fun navigateExplorer(
+        location: ExplorerLocation,
+        explicitRelPath: String? = null,
+        pushHistory: Boolean = true
+    ) {
+        val prevState = _uiState.value
+        val hasPhonePerm = phoneStorage.hasAllFilesAccess()
+
+        val targetRel = when (location) {
+            ExplorerLocation.PHONE_STORAGE -> explicitRelPath ?: ""
+            else -> explicitRelPath ?: location.relPath ?: prevState.explorerRelPath
+        }
+
+        var restrictedNotice: String? = null
+        var statusMsg: String? = null
+
+        val entries = when (location) {
+            ExplorerLocation.DESKTOP,
+            ExplorerLocation.DOWNLOADS,
+            ExplorerLocation.DOCUMENTS,
+            ExplorerLocation.PICTURES,
+            ExplorerLocation.RECYCLE_BIN -> workspaceFs.list(targetRel).getOrDefault(emptyList())
+            ExplorerLocation.PHONE_STORAGE -> {
+                val res = phoneStorage.list(targetRel)
+                restrictedNotice = res.restrictedNotice
+                statusMsg = res.error
+                res.entries
+            }
+            ExplorerLocation.Z_DRIVE -> listHostBridgeZDrive()
+            else -> emptyList()
+        }
+
+        _uiState.update { state ->
+            val prevPath = if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+                state.phoneStorageRelPath
+            } else {
+                state.explorerRelPath
+            }
+            val back = if (pushHistory && (state.explorerLocation != location || prevPath != targetRel)) {
+                (state.explorerBackStack + (state.explorerLocation to prevPath)).takeLast(20)
+            } else {
+                state.explorerBackStack
+            }
+            val updatedWinTitle = state.windows.map { win ->
+                if (win.kind == WindowKind.EXPLORER) win.copy(title = location.label) else win
+            }
+            state.copy(
+                windows = updatedWinTitle,
+                hasPhoneStoragePermission = hasPhonePerm,
+                explorerLocation = location,
+                explorerRelPath = if (location == ExplorerLocation.PHONE_STORAGE) state.explorerRelPath else targetRel,
+                phoneStorageRelPath = if (location == ExplorerLocation.PHONE_STORAGE) targetRel else state.phoneStorageRelPath,
+                phoneRestrictedNotice = restrictedNotice,
+                explorerEntries = sortEntries(entries, state.explorerSortMode),
+                explorerBackStack = back,
+                explorerForwardStack = if (pushHistory) emptyList() else state.explorerForwardStack,
+                explorerSelectedRelPath = null,
+                explorerStatusMessage = statusMsg
+            )
+        }
+    }
+
+    private fun listHostBridgeZDrive(): List<WorkspaceEntry> {
+        val root = appContext.filesDir
+        return root.listFiles()?.map { f ->
+            WorkspaceEntry(
+                name = f.name,
+                relativePath = f.name,
+                isDirectory = f.isDirectory,
+                sizeBytes = if (f.isFile) f.length() else 0L,
+                lastModifiedMs = f.lastModified()
+            )
+        }.orEmpty()
+    }
+
+    fun explorerBack() {
+        val state = _uiState.value
+        val prev = state.explorerBackStack.lastOrNull() ?: return
+        val newBack = state.explorerBackStack.dropLast(1)
+        val currPath = if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+            state.phoneStorageRelPath
+        } else {
+            state.explorerRelPath
+        }
+        val newForward = state.explorerForwardStack + (state.explorerLocation to currPath)
+        _uiState.update { it.copy(explorerBackStack = newBack, explorerForwardStack = newForward) }
+        navigateExplorer(prev.first, prev.second, pushHistory = false)
+    }
+
+    fun explorerForward() {
+        val state = _uiState.value
+        val next = state.explorerForwardStack.lastOrNull() ?: return
+        val newForward = state.explorerForwardStack.dropLast(1)
+        val currPath = if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+            state.phoneStorageRelPath
+        } else {
+            state.explorerRelPath
+        }
+        val newBack = state.explorerBackStack + (state.explorerLocation to currPath)
+        _uiState.update { it.copy(explorerBackStack = newBack, explorerForwardStack = newForward) }
+        navigateExplorer(next.first, next.second, pushHistory = false)
+    }
+
+    fun explorerUp() {
+        val state = _uiState.value
+        if (state.explorerLocation == ExplorerLocation.SAF_TREE) {
+            val uri = state.safTreeUri ?: return
+            if (state.safDocStack.size > 1) {
+                val nextStack = state.safDocStack.dropLast(1)
+                val parentId = nextStack.last()
+                val safList = workspaceFs.listSafTree(uri, parentId).getOrDefault(emptyList())
+                _uiState.update {
+                    it.copy(safDocStack = nextStack, safCurrentDocId = parentId, safEntries = safList)
+                }
+            } else {
+                navigateExplorer(ExplorerLocation.THIS_PC)
+            }
+            return
+        }
+
+        if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+            val curr = state.phoneStorageRelPath.trim('/')
+            if (curr.isEmpty()) {
+                navigateExplorer(ExplorerLocation.THIS_PC)
+            } else {
+                val parent = curr.substringBeforeLast('/', "")
+                navigateExplorer(ExplorerLocation.PHONE_STORAGE, parent)
+            }
+            return
+        }
+
+        val currentRel = state.explorerRelPath.trim('/')
+        if (currentRel.contains('/')) {
+            val parent = currentRel.substringBeforeLast('/')
+            navigateExplorer(state.explorerLocation, parent)
+        } else {
+            navigateExplorer(ExplorerLocation.THIS_PC)
+        }
+    }
+
+    fun refreshExplorer() {
+        val state = _uiState.value
+        when (state.explorerLocation) {
+            ExplorerLocation.SAF_TREE -> {
+                if (state.safTreeUri != null) {
+                    val list = workspaceFs.listSafTree(state.safTreeUri, state.safCurrentDocId)
+                        .getOrDefault(emptyList())
+                    _uiState.update { it.copy(safEntries = list) }
+                }
+            }
+            ExplorerLocation.PHONE_STORAGE -> {
+                navigateExplorer(ExplorerLocation.PHONE_STORAGE, state.phoneStorageRelPath, pushHistory = false)
+            }
+            else -> {
+                navigateExplorer(state.explorerLocation, state.explorerRelPath, pushHistory = false)
+            }
+        }
+        refreshDesktopFolders()
+    }
+
+    fun openSafPhoneFolder(treeUri: Uri) {
+        val label = treeUri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "Phone Folder" }
+            ?: "Phone Folder"
+        val entries = workspaceFs.listSafTree(treeUri, null).getOrElse { err ->
+            _uiState.update {
+                it.copy(explorerStatusMessage = "Cannot open folder: ${err.message}")
+            }
+            return
+        }
+        val rootDocId = runCatching {
+            android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+        }.getOrNull()
+        _uiState.update {
+            it.copy(
+                safTreeUri = treeUri,
+                safTreeLabel = label,
+                safCurrentDocId = rootDocId,
+                safDocStack = listOfNotNull(rootDocId),
+                safEntries = entries,
+                explorerStatusMessage = null
+            )
+        }
+        openWindow(WindowKind.EXPLORER, explorerTarget = ExplorerLocation.SAF_TREE)
+    }
+
+    fun openSafSubfolder(docId: String) {
+        val uri = _uiState.value.safTreeUri ?: return
+        val entries = workspaceFs.listSafTree(uri, docId).getOrDefault(emptyList())
+        _uiState.update {
+            it.copy(
+                safCurrentDocId = docId,
+                safDocStack = it.safDocStack + docId,
+                safEntries = entries
+            )
+        }
+    }
+
+    fun setExplorerViewMode(mode: ExplorerViewMode) {
+        _uiState.update { it.copy(explorerViewMode = mode) }
+    }
+
+    fun setExplorerSortMode(mode: DesktopSortMode) {
+        _uiState.update { state ->
+            state.copy(
+                explorerSortMode = mode,
+                explorerEntries = sortEntries(state.explorerEntries, mode)
+            )
+        }
+    }
+
+    fun setExplorerSearchQuery(query: String) {
+        _uiState.update { it.copy(explorerSearchQuery = query) }
+    }
+
+    fun selectExplorerEntry(relPath: String?) {
+        _uiState.update { it.copy(explorerSelectedRelPath = relPath) }
+    }
+
+    fun openExplorerEntry(entry: WorkspaceEntry) {
+        val loc = _uiState.value.explorerLocation
+        if (entry.isDirectory) {
+            navigateExplorer(loc, entry.relativePath)
+            return
+        }
+        if (loc == ExplorerLocation.PHONE_STORAGE) {
+            phoneStorage.openFile(entry.relativePath).onFailure { err ->
+                _uiState.update {
+                    it.copy(explorerStatusMessage = "Cannot open file: ${err.message}")
+                }
+            }
+            return
+        }
+        if (loc != ExplorerLocation.Z_DRIVE) {
+            val content = workspaceFs.readText(entry.relativePath)
+                .getOrElse { "Binary or unreadable file (${formatBytes(entry.sizeBytes)})." }
+            _uiState.update {
+                it.copy(
+                    explorerPreviewFileTitle = entry.name,
+                    explorerPreviewFileContent = content
+                )
+            }
+        }
+    }
+
+    fun closeExplorerFilePreview() {
+        _uiState.update {
+            it.copy(explorerPreviewFileTitle = null, explorerPreviewFileContent = null)
+        }
+    }
+
+    fun createExplorerFolder(name: String) {
+        val state = _uiState.value
+        if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+            phoneStorage.createFolder(state.phoneStorageRelPath, name)
+                .onSuccess { refreshExplorer() }
+                .onFailure { err -> _uiState.update { it.copy(explorerStatusMessage = err.message) } }
+            return
+        }
+        val parentRel = state.explorerLocation.relPath?.let {
+            if (state.explorerRelPath.startsWith(it)) state.explorerRelPath else it
+        } ?: return
+        workspaceFs.createFolder(parentRel, name)
+            .onSuccess { refreshExplorer() }
+            .onFailure { err -> _uiState.update { it.copy(explorerStatusMessage = err.message) } }
+    }
+
+    fun renameSelectedExplorerEntry(newName: String) {
+        val state = _uiState.value
+        val sel = state.explorerSelectedRelPath ?: return
+        val res = if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+            phoneStorage.rename(sel, newName)
+        } else {
+            workspaceFs.rename(sel, newName)
+        }
+        res.onSuccess { refreshExplorer() }
+            .onFailure { err -> _uiState.update { it.copy(explorerStatusMessage = err.message) } }
+    }
+
+    fun copyOrCutSelected(isCut: Boolean) {
+        val state = _uiState.value
+        val sel = state.explorerSelectedRelPath ?: return
+        val name = sel.substringAfterLast('/')
+        _uiState.update {
+            it.copy(
+                explorerClipboard = ClipboardItem(
+                    relativePath = sel,
+                    name = name,
+                    isCut = isCut,
+                    isPhoneStorage = state.explorerLocation == ExplorerLocation.PHONE_STORAGE
+                ),
+                explorerStatusMessage = "${if (isCut) "Cut" else "Copied"} '$name'"
+            )
+        }
+    }
+
+    fun pasteIntoCurrentFolder() {
+        val state = _uiState.value
+        val clip = state.explorerClipboard ?: return
+        val isDestPhone = state.explorerLocation == ExplorerLocation.PHONE_STORAGE
+
+        if (clip.isPhoneStorage != isDestPhone) {
+            _uiState.update {
+                it.copy(explorerStatusMessage = "Cross-drive paste between C: and D: is not enabled in Phase 2A.")
+            }
+            return
+        }
+
+        val res = if (isDestPhone) {
+            phoneStorage.copyOrMove(clip.relativePath, state.phoneStorageRelPath, move = clip.isCut)
+        } else {
+            val destRel = state.explorerLocation.relPath?.let {
+                if (state.explorerRelPath.startsWith(it)) state.explorerRelPath else it
+            } ?: return
+            workspaceFs.copyOrMove(clip.relativePath, destRel, move = clip.isCut)
+        }
+
+        res.onSuccess {
+            _uiState.update {
+                it.copy(
+                    explorerClipboard = if (clip.isCut) null else clip,
+                    explorerStatusMessage = "Pasted '${clip.name}'"
+                )
+            }
+            refreshExplorer()
+        }.onFailure { err ->
+            _uiState.update { it.copy(explorerStatusMessage = err.message) }
+        }
+    }
+
+    fun deleteSelectedExplorerEntry() {
+        val state = _uiState.value
+        val sel = state.explorerSelectedRelPath ?: return
+        val res = if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+            phoneStorage.deletePermanent(sel)
+        } else {
+            workspaceFs.softDelete(sel)
+        }
+        res.onSuccess { refreshExplorer() }
+            .onFailure { err -> _uiState.update { it.copy(explorerStatusMessage = err.message) } }
+    }
+
+    fun restoreSelectedFromRecycleBin() {
+        val sel = _uiState.value.explorerSelectedRelPath ?: return
+        val itemName = sel.substringAfterLast('/')
+        workspaceFs.restoreFromRecycleBin(itemName)
+            .onSuccess { refreshExplorer() }
+            .onFailure { err -> _uiState.update { it.copy(explorerStatusMessage = err.message) } }
+    }
+
+    fun restoreAllRecycleBin() {
+        workspaceFs.restoreAllFromRecycleBin()
+            .onSuccess { count ->
+                _uiState.update { it.copy(explorerStatusMessage = "Restored $count item(s)") }
+                refreshExplorer()
+            }
+    }
+
+    fun emptyRecycleBin() {
+        workspaceFs.emptyRecycleBin()
+            .onSuccess {
+                _uiState.update { it.copy(explorerStatusMessage = "Recycle Bin emptied") }
+                refreshExplorer()
+            }
+    }
+
+    fun setExplorerPropertiesOpen(open: Boolean) {
+        _uiState.update { it.copy(explorerPropertiesOpen = open) }
+    }
+
+    // Settings & Task Manager
+    fun setSettingsCategory(category: SettingsCategory) {
+        _uiState.update { it.copy(settingsCategory = category) }
+    }
+
+    fun setSettingsSearchQuery(query: String) {
+        _uiState.update { it.copy(settingsSearchQuery = query) }
+    }
+
+    fun setTaskManagerTab(tab: TaskManagerTab) {
+        _uiState.update { it.copy(taskManagerTab = tab) }
+    }
+
+    fun prepareBackend(backendId: String) {
+        refreshBackendCardsOnly()
+    }
+
+    fun launchBackend(backendId: String, command: String? = null) {
+        val profile = _uiState.value.profile ?: return
+        val backend = backends.firstOrNull { it.id == backendId } ?: return
+        scope.launch {
+            appendBackendLog("Launching ${backend.displayName}...")
+            val launchResult = backend.launch(profile, command) { line ->
+                appendBackendLog(line)
+            }
+            _uiState.update { state ->
+                val updatedCards = state.backendCards.map { card ->
+                    if (card.backend.id == backendId) {
+                        card.copy(
+                            running = backend.isRunning(),
+                            lastLaunchMessage = launchResult.message
+                        )
+                    } else {
+                        card
+                    }
+                }
+                state.copy(backendCards = updatedCards)
+            }
+            refreshBackendCardsOnly()
+        }
+    }
+
+    fun stopBackend(backendId: String) {
+        val backend = backends.firstOrNull { it.id == backendId } ?: return
+        scope.launch {
+            backend.stop()
+            appendBackendLog("Stopped ${backend.displayName}.")
+            refreshBackendCardsOnly()
+        }
+    }
+
+    private fun appendBackendLog(line: String) {
+        _uiState.update { state ->
+            state.copy(backendLogs = (state.backendLogs + line).takeLast(120))
+        }
+    }
+
+    // Terminal built-in shell
+    fun executeTerminalCommand(rawInput: String) {
+        val cmdLine = rawInput.trim()
+        if (cmdLine.isEmpty()) return
+
+        val state = _uiState.value
+        val promptPrefix = "C:\\${state.terminalCwdRel.replace('/', '\\')}> $cmdLine"
+
+        val parts = cmdLine.split(Regex("\\s+"))
+        val cmd = parts.first().lowercase()
+        val args = parts.drop(1)
+
+        if (cmd == "clear" || cmd == "cls") {
+            _uiState.update {
+                it.copy(
+                    terminalLines = emptyList(),
+                    terminalCommandHistory = (it.terminalCommandHistory + cmdLine).takeLast(30)
+                )
+            }
+            return
+        }
+
+        val outputLines: List<String> = when (cmd) {
+            "help" -> listOf(
+                "Built-in commands:",
+                "  help              Show this command list",
+                "  sysinfo           Hardware, GPU, RAM, storage & backend summary",
+                "  pwd / ls          Current workspace path / list directory",
+                "  cd <dir>          Change workspace directory (Desktop, Documents, ..)",
+                "  mkdir <dir>       Create folder in current workspace directory",
+                "  cat <file>        Print text file contents",
+                "  rm <name>         Move workspace item to Recycle Bin",
+                "  ps                List active AeroDesk windows & Host Bridge",
+                "  rootcheck         Re-check root / Shizuku status live",
+                "  fixlimits [--apply] Show or apply Phantom Process Killer fix",
+                "  packs             List runtime packs and installed status",
+                "  whoami            Active user & privilege mode",
+                "  date              Current system date & time",
+                "  clear             Clear console output"
+            )
+            "pwd" -> listOf("C:\\${state.terminalCwdRel.replace('/', '\\')}")
+            "ls", "dir" -> {
+                val entries = workspaceFs.list(state.terminalCwdRel).getOrDefault(emptyList())
+                if (entries.isEmpty()) {
+                    listOf("(empty directory)")
+                } else {
+                    entries.map { e ->
+                        val kind = if (e.isDirectory) "<DIR>" else formatBytes(e.sizeBytes)
+                        "${kind.padEnd(11)} ${e.name}"
+                    }
+                }
+            }
+            "cd" -> {
+                val target = args.firstOrNull().orEmpty()
+                val nextRel = when {
+                    target.isEmpty() || target == "\\" || target == "/" -> ""
+                    target == ".." -> state.terminalCwdRel.substringBeforeLast('/', "")
+                    state.terminalCwdRel.isEmpty() -> target
+                    else -> "${state.terminalCwdRel}/$target"
+                }
+                val resolved = workspaceFs.resolveSafe(nextRel)
+                if (resolved != null && resolved.isDirectory) {
+                    _uiState.update { it.copy(terminalCwdRel = nextRel.trim('/')) }
+                    listOf("C:\\${nextRel.trim('/').replace('/', '\\')}")
+                } else {
+                    listOf("cd: directory not found: $target")
+                }
+            }
+            "mkdir" -> {
+                val name = args.joinToString(" ")
+                if (name.isBlank()) {
+                    listOf("Usage: mkdir <folder_name>")
+                } else {
+                    workspaceFs.createFolder(state.terminalCwdRel, name).fold(
+                        onSuccess = {
+                            refreshExplorer()
+                            listOf("Created folder '${it.name}'")
+                        },
+                        onFailure = { listOf("mkdir error: ${it.message}") }
+                    )
+                }
+            }
+            "cat", "type" -> {
+                val name = args.joinToString(" ")
+                if (name.isBlank()) {
+                    listOf("Usage: cat <filename>")
+                } else {
+                    val path = if (state.terminalCwdRel.isEmpty()) name else "${state.terminalCwdRel}/$name"
+                    workspaceFs.readText(path).fold(
+                        onSuccess = { it.lines() },
+                        onFailure = { listOf("cat error: ${it.message}") }
+                    )
+                }
+            }
+            "rm", "del" -> {
+                val name = args.joinToString(" ")
+                if (name.isBlank()) {
+                    listOf("Usage: rm <name>")
+                } else {
+                    val path = if (state.terminalCwdRel.isEmpty()) name else "${state.terminalCwdRel}/$name"
+                    workspaceFs.softDelete(path).fold(
+                        onSuccess = {
+                            refreshExplorer()
+                            listOf("Moved '$name' to Recycle Bin.")
+                        },
+                        onFailure = { listOf("rm error: ${it.message}") }
+                    )
+                }
+            }
+            "date" -> listOf(SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date()))
+            "whoami" -> listOf(
+                "aerodesk\\always-possible (mode=${state.profile?.privilegeMode?.name ?: "STANDARD"})"
+            )
+            "ps" -> buildList {
+                add("HostBridgeDaemon   running=${state.hostBridgeRunning}  shell.exec=${state.hostBridgeShellExecEnabled}")
+                state.windows.forEach { w ->
+                    add("Window[${w.id}]  ${w.title}  minimized=${w.minimized}  maximized=${w.maximized}")
+                }
+            }
+            "sysinfo" -> {
+                val p = state.profile
+                if (p == null) {
+                    listOf("Hardware profile still initializing...")
+                } else {
+                    listOf(
+                        "Device:      ${p.manufacturer} ${p.deviceModel}",
+                        "Android:     ${p.androidRelease} (SDK ${p.androidSdkInt})",
+                        "Memory:      ${StorageFormatter.formatMb(p.availableRamMb)} / ${StorageFormatter.formatMb(p.totalRamMb)} free (cap ${StorageFormatter.formatMb(p.ramCapMb)} / ${p.ramCapPercent}%)",
+                        "Storage:     ${StorageFormatter.formatMb(p.freeInternalStorageMb)} / ${StorageFormatter.formatMb(p.totalInternalStorageMb)} free",
+                        "GPU:         ${p.gpuRenderer} (${p.gpuFamily.name})",
+                        "Driver Pack: ${p.driverPackId}",
+                        "Privilege:   ${p.privilegeMode.name}",
+                        "Backend:     ${p.recommendedBackend.name}",
+                        "/dev/kvm:    ${p.hasDevKvm} | AVF Feature: ${p.hasAvfSystemFeature}"
+                    )
+                }
+            }
+            "rootcheck" -> {
+                scope.launch {
+                    val snap = privilegeManager.recheckPrivilege(_uiState.value.forceUnrootedTestMode)
+                    refreshProfile()
+                    _uiState.update { s ->
+                        s.copy(
+                            terminalLines = (s.terminalLines + listOf(
+                                "[rootcheck] active=${snap.activeProvider.kind.name}",
+                                "[rootcheck] ${snap.statusDetail}",
+                                ""
+                            )).takeLast(250)
+                        )
+                    }
+                }
+                listOf("Checking root & Shizuku privileges...")
+            }
+            "fixlimits" -> {
+                if (args.firstOrNull() == "--apply") {
+                    scope.launch {
+                        val res = freeformHelper.applyPhantomProcessFix(_uiState.value.forceUnrootedTestMode)
+                        val msg = if (res.exitCode == 0) {
+                            "[fixlimits] Applied max_phantom_processes=2147483647 successfully."
+                        } else {
+                            "[fixlimits] ${res.stderr.ifBlank { "Requires Root, Shizuku, or ADB." }}"
+                        }
+                        _uiState.update { s ->
+                            s.copy(terminalLines = (s.terminalLines + msg + "").takeLast(250))
+                        }
+                    }
+                    listOf("Applying Phantom Process Killer fix...")
+                } else {
+                    (state.phantomProcessGuide.ifEmpty {
+                        "adb shell \"/system/bin/device_config put activity_manager max_phantom_processes 2147483647\""
+                    } + "\nTip: run 'fixlimits --apply' if Root or Shizuku is active.").lines()
+                }
+            }
+            "packs" -> {
+                val packs = state.packManifest?.packs.orEmpty()
+                if (packs.isEmpty()) {
+                    listOf("No runtime packs loaded.")
+                } else {
+                    packs.map { p ->
+                        val st = state.packStates[p.id] ?: PackInstallState.NOT_INSTALLED
+                        "${p.id}  [$st]  ~${p.approxSizeMb} MiB  sha256=${p.sha256}"
+                    }
+                }
+            }
+            else -> {
+                if (!state.hostBridgeShellExecEnabled) {
+                    listOf(
+                        "'$cmd' is not a built-in AeroDesk Terminal command.",
+                        "Host Bridge shell.exec is currently DISABLED (enable in Settings -> Privacy & security to allow host shell commands)."
+                    )
+                } else {
+                    scope.launch {
+                        val res = hostBridgeClient.call("shell.exec", JSONObject().put("command", cmdLine))
+                        val lines = res.fold(
+                            onSuccess = { json ->
+                                val err = json.optJSONObject("error")
+                                if (err != null) {
+                                    listOf("RPC error: ${err.optString("message")}")
+                                } else {
+                                    val r = json.optJSONObject("result")
+                                    val out = r?.optString("stdout").orEmpty()
+                                    val errOut = r?.optString("stderr").orEmpty()
+                                    (out.lines() + errOut.lines()).filter { it.isNotBlank() }
+                                        .ifEmpty { listOf("(exit ${r?.optInt("exitCode")})") }
+                                }
+                            },
+                            onFailure = { listOf("Host Bridge call failed: ${it.message}") }
+                        )
+                        _uiState.update { s ->
+                            s.copy(terminalLines = (s.terminalLines + lines + "").takeLast(250))
+                        }
+                    }
+                    listOf("[executing via Host Bridge shell.exec...]")
+                }
+            }
+        }
+
+        _uiState.update { s ->
+            s.copy(
+                terminalLines = (s.terminalLines + promptPrefix + outputLines + "").takeLast(250),
+                terminalCommandHistory = (s.terminalCommandHistory + cmdLine).takeLast(30)
+            )
+        }
+    }
+
+    fun formatBytes(bytes: Long): String = StorageFormatter.formatBytes(bytes)
+
+    fun formatMb(mb: Long): String = StorageFormatter.formatMb(mb)
+
+    private fun sortEntries(entries: List<WorkspaceEntry>, mode: DesktopSortMode): List<WorkspaceEntry> {
+        return when (mode) {
+            DesktopSortMode.NAME -> entries.sortedWith(
+                compareByDescending<WorkspaceEntry> { it.isDirectory }.thenBy { it.name.lowercase() }
+            )
+            DesktopSortMode.TYPE -> entries.sortedWith(
+                compareByDescending<WorkspaceEntry> { it.isDirectory }
+                    .thenBy { it.name.substringAfterLast('.', "").lowercase() }
+                    .thenBy { it.name.lowercase() }
+            )
+        }
+    }
+
+    companion object {
+        private const val LOW_RAM_WARNING_MB = 1024L
+        private const val EMBEDDED_WIDTH_PX = 960
+        private const val EMBEDDED_HEIGHT_PX = 540
+    }
+}

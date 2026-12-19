@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-AlwaysPossible-Commercial
+
+package com.alwayspossible.aerodesk.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.alwayspossible.aerodesk.manifests.PackInstallState
+import com.alwayspossible.aerodesk.manifests.RuntimePack
+import com.alwayspossible.aerodesk.state.AeroDeskController
+import com.alwayspossible.aerodesk.state.AeroDeskUiState
+import com.alwayspossible.aerodesk.ui.components.AeroButton
+import com.alwayspossible.aerodesk.ui.components.AeroOutlinedButton
+import com.alwayspossible.aerodesk.ui.components.GlassCard
+import com.alwayspossible.aerodesk.ui.components.KeyValueRow
+import com.alwayspossible.aerodesk.ui.components.StatusPill
+import com.alwayspossible.aerodesk.ui.theme.AeroMonoFamily
+import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
+import com.alwayspossible.aerodesk.workspace.StorageFormatter
+
+@Composable
+fun AppsAndRuntimesScreen(
+    state: AeroDeskUiState,
+    controller: AeroDeskController
+) {
+    val palette = LocalAeroPalette.current
+    val p = state.profile
+
+    var pendingImportPack by remember { mutableStateOf<RuntimePack?>(null) }
+    var optionalShaInput by remember { mutableStateOf("") }
+    var showShaDialogForUri by remember { mutableStateOf<Pair<RuntimePack, android.net.Uri>?>(null) }
+
+    val archivePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val targetPack = pendingImportPack
+        pendingImportPack = null
+        if (uri != null && targetPack != null) {
+            optionalShaInput = ""
+            showShaDialogForUri = targetPack to uri
+        }
+    }
+
+    if (showShaDialogForUri != null) {
+        val (pack, uri) = showShaDialogForUri!!
+        AlertDialog(
+            onDismissRequest = { showShaDialogForUri = null },
+            title = { Text("Import Local Pack (${pack.id})", fontSize = 14.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Optional: paste expected 64-char SHA-256 to enforce strict checksum validation before unpacking, or leave blank for offline test archives.",
+                        fontSize = 11.sp
+                    )
+                    OutlinedTextField(
+                        value = optionalShaInput,
+                        onValueChange = { optionalShaInput = it },
+                        singleLine = true,
+                        label = { Text("Optional SHA-256") }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showShaDialogForUri = null
+                        controller.importLocalPackArchive(
+                            pack = pack,
+                            uri = uri,
+                            optionalSha256 = optionalShaInput.trim().ifEmpty { null }
+                        )
+                    }
+                ) { Text("Import & Unpack") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showShaDialogForUri = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Apps & Runtime Environments",
+                    color = palette.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Milestone 2 Phase 2A pack engine & backend slots (Remote Windows RDP deferred to v2)",
+                    color = palette.textSecondary,
+                    fontSize = 11.sp
+                )
+            }
+            if (p != null) {
+                StatusPill(text = "${p.gpuFamily.name} · ${p.driverPackId.substringAfter("pack-")}")
+            }
+        }
+
+        state.backendCards.forEach { card ->
+            GlassCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = card.backend.displayName,
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val prep = card.prepareResult
+                    StatusPill(
+                        text = when {
+                            card.running -> "Running"
+                            prep?.ready == true -> "Ready"
+                            card.supported -> "Slot Ready"
+                            else -> "Dormant / Advisory"
+                        },
+                        color = when {
+                            card.running || prep?.ready == true -> palette.green
+                            card.supported -> palette.accent
+                            else -> palette.amber
+                        }
+                    )
+                }
+
+                Text(
+                    text = card.backend.description,
+                    color = palette.textSecondary,
+                    fontSize = 11.sp
+                )
+
+                val prep = card.prepareResult
+                if (prep != null) {
+                    KeyValueRow("Slot Status", prep.statusLabel)
+                    Text(prep.summary, color = palette.textSecondary, fontSize = 11.sp)
+                    if (prep.envPreview.isNotEmpty()) {
+                        Text(
+                            text = prep.envPreview.entries.joinToString("\n") { (k, v) -> "$k=$v" },
+                            color = palette.accent,
+                            fontSize = 10.sp,
+                            fontFamily = AeroMonoFamily
+                        )
+                    }
+                }
+
+                if (card.lastLaunchMessage != null) {
+                    Text(card.lastLaunchMessage, color = palette.amber, fontSize = 11.sp)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AeroOutlinedButton(
+                        text = "Refresh Env",
+                        onClick = { controller.prepareBackend(card.backend.id) }
+                    )
+                    AeroButton(
+                        text = "Launch Slot",
+                        onClick = { controller.launchBackend(card.backend.id) }
+                    )
+                    if (card.running) {
+                        AeroOutlinedButton(
+                            text = "Stop",
+                            textColor = palette.red,
+                            onClick = { controller.stopBackend(card.backend.id) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Live Backend Log Panel
+        if (state.backendLogs.isNotEmpty()) {
+            GlassCard {
+                Text("Live Backend Log", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 140.dp)
+                        .background(Color(0xFF0C0C0E), RoundedCornerShape(4.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    state.backendLogs.forEach { line ->
+                        Text(
+                            text = line,
+                            color = Color(0xFFE2E8F0),
+                            fontSize = 10.sp,
+                            fontFamily = AeroMonoFamily
+                        )
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = "Runtime Pack Manager (packs.json)",
+            color = palette.textPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+
+        if (state.manifestError != null) {
+            GlassCard(borderColor = palette.red.copy(alpha = 0.5f)) {
+                Text(state.manifestError, color = palette.red, fontSize = 12.sp)
+            }
+        } else if (state.packManifest != null) {
+            state.packManifest.packs.forEach { pack ->
+                val packState = state.packStates[pack.id] ?: PackInstallState.NOT_INSTALLED
+                val progress = state.packProgress[pack.id]
+                val statusMsg = state.packStatusMessages[pack.id]
+                val isPlaceholder = controller.packManager.isPlaceholderHash(pack.sha256) ||
+                    controller.packManager.isPlaceholderUrl(pack.url)
+
+                GlassCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = pack.name,
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatusPill(
+                            text = when (packState) {
+                                PackInstallState.INSTALLED -> "Installed"
+                                PackInstallState.DOWNLOADED -> "Downloaded"
+                                PackInstallState.NOT_INSTALLED -> "${pack.approxSizeMb} MiB"
+                            },
+                            color = when (packState) {
+                                PackInstallState.INSTALLED -> palette.green
+                                PackInstallState.DOWNLOADED -> palette.accent
+                                PackInstallState.NOT_INSTALLED -> palette.textSecondary
+                            }
+                        )
+                    }
+
+                    if (isPlaceholder) {
+                        StatusPill(
+                            text = "Placeholder URL — upload M2 release archive or import local pack",
+                            color = palette.amber
+                        )
+                    }
+
+                    KeyValueRow("Pack ID", pack.id, monospaceValue = true)
+                    KeyValueRow("Min RAM", StorageFormatter.formatMb(pack.minRamMb))
+                    KeyValueRow("SHA-256", pack.sha256, monospaceValue = true, valueColor = if (isPlaceholder) palette.amber else palette.textPrimary)
+                    KeyValueRow("Licenses", pack.licenses.joinToString(", "))
+
+                    if (progress != null) {
+                        val ratio = if (progress.totalBytes > 0L) {
+                            (progress.bytesRead.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f)
+                        } else 0.5f
+                        Text(
+                            text = "${progress.phase}: ${StorageFormatter.formatBytes(progress.bytesRead)}" +
+                                if (progress.bytesPerSec > 0L) " (${StorageFormatter.formatBytes(progress.bytesPerSec)}/s)" else "",
+                            color = palette.accent,
+                            fontSize = 10.sp
+                        )
+                        LinearProgressIndicator(
+                            progress = { ratio },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(2.dp)),
+                            color = palette.accent,
+                            trackColor = palette.border
+                        )
+                    }
+
+                    if (statusMsg != null) {
+                        Text(statusMsg, color = palette.textSecondary, fontSize = 11.sp)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AeroOutlinedButton(
+                            text = "Import Local Pack",
+                            onClick = {
+                                pendingImportPack = pack
+                                archivePicker.launch(arrayOf("application/*", "*/*"))
+                            }
+                        )
+                        if (progress != null) {
+                            AeroOutlinedButton(
+                                text = "Cancel",
+                                textColor = palette.amber,
+                                onClick = { controller.cancelPackDownload(pack.id) }
+                            )
+                        } else {
+                            AeroButton(
+                                text = "Install / Verify",
+                                onClick = { controller.downloadAndVerifyPack(pack) }
+                            )
+                        }
+                        if (packState != PackInstallState.NOT_INSTALLED) {
+                            AeroOutlinedButton(
+                                text = "Delete Pack",
+                                textColor = palette.red,
+                                onClick = { controller.deletePack(pack.id) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
