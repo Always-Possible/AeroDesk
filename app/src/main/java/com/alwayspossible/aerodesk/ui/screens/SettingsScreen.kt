@@ -2,6 +2,8 @@
 
 package com.alwayspossible.aerodesk.ui.screens
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -81,6 +83,12 @@ fun SettingsScreen(
         if (uri != null) {
             controller.importCustomWallpaper(uri)
         }
+    }
+
+    val legacyStoragePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        controller.refreshPhoneStorageStatus()
     }
 
     if (showShellExecConfirm) {
@@ -352,6 +360,49 @@ fun SettingsScreen(
                     }
                 }
                 SettingsCategory.PRIVACY_SECURITY -> {
+                    GlassCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Phone Storage (D:)", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            StatusPill(
+                                text = if (state.hasPhoneStoragePermission) "Granted" else "Not Granted",
+                                color = if (state.hasPhoneStoragePermission) palette.green else palette.amber
+                            )
+                        }
+                        Text(
+                            text = "Allows File Explorer to browse and manage shared folders (Download, Documents, Pictures, DCIM) on Phone Storage (D:).",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                        controller.openPhoneStorageSettings()
+                                    } else {
+                                        legacyStoragePermLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.READ_EXTERNAL_STORAGE,
+                                                Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                            )
+                                        )
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    text = if (state.hasPhoneStoragePermission) "Manage Access" else "Grant Access",
+                                    fontSize = 11.sp
+                                )
+                            }
+                            OutlinedButton(onClick = { controller.refreshPhoneStorageStatus() }) {
+                                Text("Re-check", fontSize = 11.sp)
+                            }
+                        }
+                    }
+
                     GlassCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),

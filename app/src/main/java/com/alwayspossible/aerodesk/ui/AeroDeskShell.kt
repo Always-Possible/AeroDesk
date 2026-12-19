@@ -149,6 +149,7 @@ fun AeroDeskShell(controller: AeroDeskController) {
             StartMenuOverlay(
                 state = state,
                 onSearchChange = { controller.setStartSearchQuery(it) },
+                onSelectTab = { tab -> controller.setStartMenuTab(tab) },
                 onToggleAllApps = { controller.toggleStartAllApps() },
                 onTogglePowerMenu = { controller.toggleStartPowerMenu() },
                 onLaunchApp = { kind, expLoc, setCat ->
@@ -159,6 +160,10 @@ fun AeroDeskShell(controller: AeroDeskController) {
                     )
                 },
                 onOpenWorkspaceFolder = { rel -> controller.openWorkspaceFolderInExplorer(rel) },
+                onLoadAndroidIcon = { pkg -> controller.loadAndroidAppIcon(pkg) },
+                onLaunchAndroidApp = { pkg -> controller.launchAndroidApp(pkg) },
+                onOpenAndroidAppInfo = { pkg -> controller.openAndroidAppInfo(pkg) },
+                onTogglePinAndroidApp = { pkg -> controller.togglePinAndroidApp(pkg) },
                 onLock = { controller.lockScreen() },
                 onRestartShell = { controller.restartShell() },
                 onExit = { controller.exitAeroDesk() },

@@ -3,8 +3,11 @@
 package com.alwayspossible.aerodesk.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeveloperMode
@@ -48,22 +52,32 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alwayspossible.aerodesk.BuildConfig
+import com.alwayspossible.aerodesk.apps.InstalledAndroidApp
 import com.alwayspossible.aerodesk.state.AeroDeskUiState
 import com.alwayspossible.aerodesk.state.ExplorerLocation
 import com.alwayspossible.aerodesk.state.NotificationSeverity
 import com.alwayspossible.aerodesk.state.SettingsCategory
+import com.alwayspossible.aerodesk.state.StartMenuTab
 import com.alwayspossible.aerodesk.state.ThemeMode
 import com.alwayspossible.aerodesk.state.WindowKind
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
@@ -85,10 +99,15 @@ private data class StartAppEntry(
 fun StartMenuOverlay(
     state: AeroDeskUiState,
     onSearchChange: (String) -> Unit,
+    onSelectTab: (StartMenuTab) -> Unit,
     onToggleAllApps: () -> Unit,
     onTogglePowerMenu: () -> Unit,
     onLaunchApp: (WindowKind, ExplorerLocation?, SettingsCategory?) -> Unit,
     onOpenWorkspaceFolder: (String) -> Unit,
+    onLoadAndroidIcon: suspend (String) -> ImageBitmap?,
+    onLaunchAndroidApp: (String) -> Unit,
+    onOpenAndroidAppInfo: (String) -> Unit,
+    onTogglePinAndroidApp: (String) -> Unit,
     onLock: () -> Unit,
     onRestartShell: () -> Unit,
     onExit: () -> Unit,
@@ -122,10 +141,20 @@ fun StartMenuOverlay(
             it.name.contains(query, ignoreCase = true)
         }
     }
+    val filteredAndroidApps = remember(query, state.androidApps) {
+        if (query.isEmpty()) state.androidApps else state.androidApps.filter {
+            it.label.contains(query, ignoreCase = true) ||
+                it.packageName.contains(query, ignoreCase = true)
+        }
+    }
+    val pinnedAndroidApps = remember(state.androidApps, state.personalization.pinnedAndroidPackages) {
+        val pinned = state.personalization.pinnedAndroidPackages
+        state.androidApps.filter { it.packageName in pinned }
+    }
 
     Surface(
         modifier = modifier
-            .widthIn(min = 320.dp, max = 480.dp)
+            .widthIn(min = 340.dp, max = 520.dp)
             .padding(horizontal = 12.dp, vertical = 52.dp),
         shape = RoundedCornerShape(10.dp),
         color = palette.flyoutBg,
@@ -141,7 +170,7 @@ fun StartMenuOverlay(
                 value = state.startSearchQuery,
                 onValueChange = onSearchChange,
                 singleLine = true,
-                placeholder = { Text("Search apps, settings, and desktop files", fontSize = 12.sp) },
+                placeholder = { Text("Search Windows Shell, Android apps, and files", fontSize = 12.sp) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Rounded.Search,
@@ -152,50 +181,140 @@ fun StartMenuOverlay(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            // Strict Separation Tabs: Windows Shell | Android Apps
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StartMenuTab.entries.forEach { tab ->
+                    val active = state.startMenuTab == tab
+                    val label = if (tab == StartMenuTab.ANDROID_APPS) {
+                        "${tab.label} (${state.androidApps.size})"
+                    } else {
+                        tab.label
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onSelectTab(tab) },
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (active) palette.accent.copy(alpha = 0.22f) else palette.cardBg,
+                        border = BorderStroke(1.dp, if (active) palette.accent else palette.border)
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) palette.accent else palette.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+
             if (query.isNotEmpty()) {
                 Column(
                     modifier = Modifier
-                        .height(220.dp)
+                        .height(230.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "Search Results",
-                        color = palette.textSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    filteredApps.forEach { app ->
-                        StartListRow(
-                            title = app.title,
-                            subtitle = app.subtitle,
-                            glyph = app.glyph,
-                            accent = palette.accent,
-                            onClick = { onLaunchApp(app.kind, app.explorerLocation, app.settingsCategory) }
+                    if (filteredApps.isNotEmpty() || filteredFolders.isNotEmpty()) {
+                        Text(
+                            text = "AeroDesk Windows Apps & Files",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
+                        filteredApps.forEach { app ->
+                            StartListRow(
+                                title = app.title,
+                                subtitle = app.subtitle,
+                                glyph = app.glyph,
+                                accent = palette.accent,
+                                onClick = { onLaunchApp(app.kind, app.explorerLocation, app.settingsCategory) }
+                            )
+                        }
+                        filteredFolders.forEach { entry ->
+                            StartListRow(
+                                title = entry.name,
+                                subtitle = "Desktop/${entry.name}",
+                                glyph = if (entry.isDirectory) DesktopGlyph.FOLDER else DesktopGlyph.DOCUMENT,
+                                accent = palette.accent,
+                                onClick = { onOpenWorkspaceFolder(entry.relativePath) }
+                            )
+                        }
                     }
-                    filteredFolders.forEach { entry ->
-                        StartListRow(
-                            title = entry.name,
-                            subtitle = "Desktop/${entry.name}",
-                            glyph = if (entry.isDirectory) DesktopGlyph.FOLDER else DesktopGlyph.DOCUMENT,
-                            accent = palette.accent,
-                            onClick = { onOpenWorkspaceFolder(entry.relativePath) }
+
+                    if (filteredAndroidApps.isNotEmpty()) {
+                        Text(
+                            text = "Android Apps",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
+                        filteredAndroidApps.take(24).forEach { app ->
+                            AndroidAppListRow(
+                                app = app,
+                                isPinned = app.packageName in state.personalization.pinnedAndroidPackages,
+                                onLoadIcon = onLoadAndroidIcon,
+                                onLaunch = { onLaunchAndroidApp(app.packageName) },
+                                onAppInfo = { onOpenAndroidAppInfo(app.packageName) },
+                                onTogglePin = { onTogglePinAndroidApp(app.packageName) }
+                            )
+                        }
                     }
-                    if (filteredApps.isEmpty() && filteredFolders.isEmpty()) {
+
+                    if (filteredApps.isEmpty() && filteredFolders.isEmpty() && filteredAndroidApps.isEmpty()) {
                         Text("No matching results.", color = palette.textSecondary, fontSize = 12.sp)
                     }
                 }
+            } else if (state.startMenuTab == StartMenuTab.ANDROID_APPS) {
+                if (state.androidAppsLoading) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(230.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Loading installed Android apps...", color = palette.textSecondary, fontSize = 12.sp)
+                    }
+                } else if (filteredAndroidApps.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(230.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("No launchable Android apps found.", color = palette.textSecondary, fontSize = 12.sp)
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(230.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(filteredAndroidApps, key = { it.packageName }) { app ->
+                            AndroidAppGridTile(
+                                app = app,
+                                isPinned = app.packageName in state.personalization.pinnedAndroidPackages,
+                                onLoadIcon = onLoadAndroidIcon,
+                                onLaunch = { onLaunchAndroidApp(app.packageName) },
+                                onAppInfo = { onOpenAndroidAppInfo(app.packageName) },
+                                onTogglePin = { onTogglePinAndroidApp(app.packageName) }
+                            )
+                        }
+                    }
+                }
             } else {
-                // Pinned / All apps header
+                // Windows Shell Tab (strictly separate from Android Apps)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (state.startShowAllApps) "All apps" else "Pinned",
+                        text = if (state.startShowAllApps) "All AeroDesk Windows Apps" else "Pinned Windows Apps",
                         color = palette.textPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
@@ -213,7 +332,7 @@ fun StartMenuOverlay(
                         columns = GridCells.Fixed(4),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(142.dp),
+                            .height(126.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -224,7 +343,7 @@ fun StartMenuOverlay(
                                     .clickable {
                                         onLaunchApp(app.kind, app.explorerLocation, app.settingsCategory)
                                     }
-                                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                                    .padding(vertical = 5.dp, horizontal = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -240,6 +359,34 @@ fun StartMenuOverlay(
                                     textAlign = TextAlign.Center,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    if (pinnedAndroidApps.isNotEmpty()) {
+                        Text(
+                            text = "Pinned Android Apps",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(4),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(64.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(pinnedAndroidApps.take(4), key = { it.packageName }) { app ->
+                                AndroidAppGridTile(
+                                    app = app,
+                                    isPinned = true,
+                                    onLoadIcon = onLoadAndroidIcon,
+                                    onLaunch = { onLaunchAndroidApp(app.packageName) },
+                                    onAppInfo = { onOpenAndroidAppInfo(app.packageName) },
+                                    onTogglePin = { onTogglePinAndroidApp(app.packageName) }
                                 )
                             }
                         }
@@ -394,6 +541,180 @@ fun StartMenuOverlay(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AndroidAppGridTile(
+    app: InstalledAndroidApp,
+    isPinned: Boolean,
+    onLoadIcon: suspend (String) -> ImageBitmap?,
+    onLaunch: () -> Unit,
+    onAppInfo: () -> Unit,
+    onTogglePin: () -> Unit
+) {
+    val palette = LocalAeroPalette.current
+    var menuOpen by remember { mutableStateOf(false) }
+    val iconBitmap by produceState<ImageBitmap?>(initialValue = null, app.packageName) {
+        value = onLoadIcon(app.packageName)
+    }
+
+    Box {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .pointerInput(app.packageName) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                menuOpen = true
+                            }
+                        }
+                    }
+                }
+                .combinedClickable(
+                    onClick = onLaunch,
+                    onLongClick = { menuOpen = true }
+                )
+                .padding(vertical = 5.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (iconBitmap != null) {
+                Image(
+                    bitmap = iconBitmap!!,
+                    contentDescription = app.label,
+                    modifier = Modifier.size(28.dp).clip(RoundedCornerShape(6.dp))
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Android,
+                    contentDescription = app.label,
+                    tint = palette.green,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+            Text(
+                text = app.label,
+                color = palette.textPrimary,
+                fontSize = 10.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            containerColor = palette.flyoutBg
+        ) {
+            DropdownMenuItem(
+                text = { Text("Open", fontSize = 12.sp) },
+                onClick = {
+                    menuOpen = false
+                    onLaunch()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("App info", fontSize = 12.sp) },
+                onClick = {
+                    menuOpen = false
+                    onAppInfo()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text(if (isPinned) "Unpin from Start" else "Pin to Start", fontSize = 12.sp) },
+                onClick = {
+                    menuOpen = false
+                    onTogglePin()
+                }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AndroidAppListRow(
+    app: InstalledAndroidApp,
+    isPinned: Boolean,
+    onLoadIcon: suspend (String) -> ImageBitmap?,
+    onLaunch: () -> Unit,
+    onAppInfo: () -> Unit,
+    onTogglePin: () -> Unit
+) {
+    val palette = LocalAeroPalette.current
+    var menuOpen by remember { mutableStateOf(false) }
+    val iconBitmap by produceState<ImageBitmap?>(initialValue = null, app.packageName) {
+        value = onLoadIcon(app.packageName)
+    }
+
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .pointerInput(app.packageName) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                menuOpen = true
+                            }
+                        }
+                    }
+                }
+                .combinedClickable(
+                    onClick = onLaunch,
+                    onLongClick = { menuOpen = true }
+                )
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (iconBitmap != null) {
+                Image(
+                    bitmap = iconBitmap!!,
+                    contentDescription = app.label,
+                    modifier = Modifier.size(20.dp).clip(RoundedCornerShape(4.dp))
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Android,
+                    contentDescription = app.label,
+                    tint = palette.green,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(app.label, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(app.packageName, color = palette.textSecondary, fontSize = 10.sp)
+            }
+            Text("Android", color = palette.green, fontSize = 10.sp)
+        }
+
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            containerColor = palette.flyoutBg
+        ) {
+            DropdownMenuItem(
+                text = { Text("Open", fontSize = 12.sp) },
+                onClick = { menuOpen = false; onLaunch() }
+            )
+            DropdownMenuItem(
+                text = { Text("App info", fontSize = 12.sp) },
+                onClick = { menuOpen = false; onAppInfo() }
+            )
+            DropdownMenuItem(
+                text = { Text(if (isPinned) "Unpin from Start" else "Pin to Start", fontSize = 12.sp) },
+                onClick = { menuOpen = false; onTogglePin() }
+            )
         }
     }
 }

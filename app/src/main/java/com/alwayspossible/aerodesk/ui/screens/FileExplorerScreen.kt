@@ -2,7 +2,9 @@
 
 package com.alwayspossible.aerodesk.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -102,6 +104,26 @@ fun FileExplorerScreen(
     var newFolderName by remember { mutableStateOf("New folder") }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameInput by remember { mutableStateOf("") }
+    var showPhoneDeleteConfirm by remember { mutableStateOf(false) }
+
+    val legacyStoragePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        controller.refreshPhoneStorageStatus()
+    }
+
+    val requestPhoneStorageAccess = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            controller.openPhoneStorageSettings()
+        } else {
+            legacyStoragePermLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
+        }
+    }
 
     val safLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -170,6 +192,30 @@ fun FileExplorerScreen(
         )
     }
 
+    if (showPhoneDeleteConfirm) {
+        val selName = state.explorerSelectedRelPath?.substringAfterLast('/').orEmpty()
+        AlertDialog(
+            onDismissRequest = { showPhoneDeleteConfirm = false },
+            title = { Text("Delete from Phone Storage?") },
+            text = {
+                Text(
+                    "This permanently deletes '$selName' from shared Phone Storage (D:) without moving to Workspace Recycle Bin."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showPhoneDeleteConfirm = false
+                        controller.deleteSelectedExplorerEntry()
+                    }
+                ) { Text("Delete", color = palette.red) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPhoneDeleteConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (state.explorerPreviewFileTitle != null) {
         AlertDialog(
             onDismissRequest = { controller.closeExplorerFilePreview() },
@@ -206,7 +252,7 @@ fun FileExplorerScreen(
         ExplorerLocation.DOWNLOADS,
         ExplorerLocation.DOCUMENTS,
         ExplorerLocation.PICTURES
-    )
+    ) || (state.explorerLocation == ExplorerLocation.PHONE_STORAGE && state.hasPhoneStoragePermission)
     val isRecycleBin = state.explorerLocation == ExplorerLocation.RECYCLE_BIN
     val hasSelection = state.explorerSelectedRelPath != null
 
@@ -239,7 +285,11 @@ fun FileExplorerScreen(
                     showRenameDialog = true
                 }
                 CommandBarButton(Icons.Rounded.Delete, "Delete", enabled = hasSelection) {
-                    controller.deleteSelectedExplorerEntry()
+                    if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+                        showPhoneDeleteConfirm = true
+                    } else {
+                        controller.deleteSelectedExplorerEntry()
+                    }
                 }
             } else if (isRecycleBin) {
                 CommandBarButton(Icons.Rounded.Restore, "Restore", enabled = hasSelection) {
@@ -335,12 +385,22 @@ fun FileExplorerScreen(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
                         )
-                        val sub = state.explorerRelPath.substringAfter('/', "")
-                        if (state.explorerLocation.relPath != null &&
-                            state.explorerRelPath != state.explorerLocation.relPath &&
-                            sub.isNotEmpty()
+                        if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE &&
+                            state.phoneStorageRelPath.isNotEmpty()
                         ) {
-                            Text("› $sub", color = palette.textSecondary, fontSize = 11.sp)
+                            Text(
+                                text = "› ${state.phoneStorageRelPath.replace('/', '›')}",
+                                color = palette.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        } else {
+                            val sub = state.explorerRelPath.substringAfter('/', "")
+                            if (state.explorerLocation.relPath != null &&
+                                state.explorerRelPath != state.explorerLocation.relPath &&
+                                sub.isNotEmpty()
+                            ) {
+                                Text("› $sub", color = palette.textSecondary, fontSize = 11.sp)
+                            }
                         }
                     }
                 }
@@ -449,6 +509,12 @@ fun FileExplorerScreen(
                     ExplorerLocation.THIS_PC -> ThisPcView(state, controller) {
                         safLauncher.launch(null)
                     }
+                    ExplorerLocation.PHONE_STORAGE -> PhoneStorageView(
+                        state = state,
+                        controller = controller,
+                        onRequestPermission = requestPhoneStorageAccess,
+                        onOpenSaf = { safLauncher.launch(null) }
+                    )
                     ExplorerLocation.SAF_TREE -> SafFolderView(state, controller)
                     else -> WorkspaceEntriesView(state, controller)
                 }
@@ -614,7 +680,7 @@ private fun ThisPcView(
                     "Measuring storage..."
                 },
                 ratio = phoneRatio,
-                onClick = onOpenPhoneFolder
+                onClick = { controller.navigateExplorer(ExplorerLocation.PHONE_STORAGE) }
             )
             DriveCard(
                 title = "Runtime Sandbox (Z:)",
@@ -635,6 +701,63 @@ private fun ThisPcView(
 
         if (state.externalStorageSummary.isNotEmpty()) {
             Text(state.externalStorageSummary, color = palette.textSecondary, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun PhoneStorageView(
+    state: AeroDeskUiState,
+    controller: AeroDeskController,
+    onRequestPermission: () -> Unit,
+    onOpenSaf: () -> Unit
+) {
+    val palette = LocalAeroPalette.current
+    if (!state.hasPhoneStoragePermission) {
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            GlassCard {
+                Text(
+                    text = "Phone Storage (D:) Access Required",
+                    color = palette.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Grant All Files Access so AeroDesk File Explorer can browse and manage folders like Download, Documents, Pictures, and DCIM on /storage/emulated/0. Or use SAF to pick a single folder.",
+                    color = palette.textSecondary,
+                    fontSize = 12.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.Button(onClick = onRequestPermission) {
+                        Text("Grant Phone Storage Access", fontSize = 11.sp)
+                    }
+                    OutlinedButton(onClick = onOpenSaf) {
+                        Text("Open Phone Folder (SAF)", fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (state.phoneRestrictedNotice != null) {
+            GlassCard(borderColor = palette.amber.copy(alpha = 0.6f)) {
+                Text(
+                    text = state.phoneRestrictedNotice,
+                    color = palette.amber,
+                    fontSize = 11.sp
+                )
+                OutlinedButton(onClick = onOpenSaf) {
+                    Text("Open Phone Folder (SAF)", fontSize = 11.sp)
+                }
+            }
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            WorkspaceEntriesView(state = state, controller = controller)
         }
     }
 }

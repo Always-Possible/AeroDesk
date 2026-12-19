@@ -5,6 +5,9 @@ package com.alwayspossible.aerodesk.state
 import android.content.Context
 import android.net.Uri
 import android.text.format.Formatter
+import androidx.compose.ui.graphics.ImageBitmap
+import com.alwayspossible.aerodesk.apps.AndroidAppRepository
+import com.alwayspossible.aerodesk.apps.InstalledAndroidApp
 import com.alwayspossible.aerodesk.backend.AvfVmBackend
 import com.alwayspossible.aerodesk.backend.BackendPrepareResult
 import com.alwayspossible.aerodesk.backend.LinuxDevBackend
@@ -21,6 +24,7 @@ import com.alwayspossible.aerodesk.manifests.PackManifest
 import com.alwayspossible.aerodesk.privilege.PrivilegeManager
 import com.alwayspossible.aerodesk.privilege.PrivilegeSnapshot
 import com.alwayspossible.aerodesk.ui.components.DesktopGlyph
+import com.alwayspossible.aerodesk.workspace.PhoneStorageManager
 import com.alwayspossible.aerodesk.workspace.SafEntry
 import com.alwayspossible.aerodesk.workspace.WorkspaceEntry
 import com.alwayspossible.aerodesk.workspace.WorkspaceFs
@@ -47,6 +51,11 @@ enum class WindowKind(val defaultTitle: String, val glyph: DesktopGlyph) {
     SETTINGS("Settings", DesktopGlyph.SETTINGS),
     APPS_RUNTIMES("Apps & Runtimes", DesktopGlyph.APPS_RUNTIMES),
     ABOUT("About AeroDesk", DesktopGlyph.ABOUT)
+}
+
+enum class StartMenuTab(val label: String) {
+    WINDOWS_SHELL("Windows Shell"),
+    ANDROID_APPS("Android Apps")
 }
 
 enum class SnapLayout {
@@ -79,6 +88,7 @@ enum class ExplorerLocation(val label: String, val relPath: String?) {
     DOCUMENTS("Documents", "Documents"),
     PICTURES("Pictures", "Pictures"),
     THIS_PC("This PC", null),
+    PHONE_STORAGE("Phone Storage (D:)", ""),
     RECYCLE_BIN("Recycle Bin", "RecycleBin"),
     Z_DRIVE("Z:\\ (Runtime Preview)", null),
     SAF_TREE("Phone Folder", null)
@@ -127,7 +137,8 @@ data class AeroNotification(
 data class ClipboardItem(
     val relativePath: String,
     val name: String,
-    val isCut: Boolean
+    val isCut: Boolean,
+    val isPhoneStorage: Boolean
 )
 
 data class BackendCardState(
@@ -163,6 +174,10 @@ data class AeroDeskUiState(
     val backendCards: List<BackendCardState> = emptyList(),
     val packManifest: PackManifest? = null,
     val manifestError: String? = null,
+    // Android Apps Launcher
+    val androidApps: List<InstalledAndroidApp> = emptyList(),
+    val androidAppsLoading: Boolean = true,
+    val startMenuTab: StartMenuTab = StartMenuTab.WINDOWS_SHELL,
     // Desktop & Overlays
     val desktopFolders: List<WorkspaceEntry> = emptyList(),
     val desktopSortMode: DesktopSortMode = DesktopSortMode.NAME,
@@ -184,7 +199,10 @@ data class AeroDeskUiState(
     ),
     // Windows
     val windows: List<DesktopWindow> = emptyList(),
-    // File Explorer
+    // File Explorer & Phone Storage
+    val hasPhoneStoragePermission: Boolean = false,
+    val phoneStorageRelPath: String = "",
+    val phoneRestrictedNotice: String? = null,
     val explorerLocation: ExplorerLocation = ExplorerLocation.THIS_PC,
     val explorerRelPath: String = "Desktop",
     val explorerEntries: List<WorkspaceEntry> = emptyList(),
@@ -230,6 +248,8 @@ class AeroDeskController(
 
     private val personalizationPrefs = PersonalizationPrefs(appContext)
     val workspaceFs = WorkspaceFs(appContext)
+    val phoneStorage = PhoneStorageManager(appContext)
+    private val androidAppsRepo = AndroidAppRepository(appContext)
     private val profiler = CapabilityProfiler(appContext)
     private val privilegeManager = PrivilegeManager(appContext)
     private val hostBridgeDaemon = HostBridgeDaemon(appContext)
@@ -256,11 +276,13 @@ class AeroDeskController(
 
     fun initialize() {
         workspaceFs.ensureInitialized()
+        refreshPhoneStorageStatus()
         refreshDesktopFolders()
         navigateExplorer(ExplorerLocation.THIS_PC, pushHistory = false)
         startHostBridge()
         loadRuntimeManifest()
         refreshProfile()
+        refreshAndroidApps()
         startTelemetryPolling()
     }
 
@@ -274,6 +296,67 @@ class AeroDeskController(
             viewportWidthDp = widthDp
             viewportHeightDp = heightDp
         }
+    }
+
+    // Android Apps Launcher
+    fun refreshAndroidApps() {
+        scope.launch {
+            val apps = androidAppsRepo.loadLaunchableApps()
+            _uiState.update { it.copy(androidApps = apps, androidAppsLoading = false) }
+        }
+    }
+
+    suspend fun loadAndroidAppIcon(packageName: String): ImageBitmap? {
+        return androidAppsRepo.loadIcon(packageName)
+    }
+
+    fun launchAndroidApp(packageName: String) {
+        androidAppsRepo.launchApp(packageName).onSuccess {
+            dismissOverlays()
+        }
+    }
+
+    fun openAndroidAppInfo(packageName: String) {
+        androidAppsRepo.openAppInfo(packageName).onSuccess {
+            dismissOverlays()
+        }
+    }
+
+    fun togglePinAndroidApp(packageName: String) {
+        updatePersonalization { p ->
+            val next = p.pinnedAndroidPackages.toMutableSet()
+            if (!next.add(packageName)) {
+                next.remove(packageName)
+            }
+            p.copy(pinnedAndroidPackages = next)
+        }
+    }
+
+    fun setStartMenuTab(tab: StartMenuTab) {
+        _uiState.update { it.copy(startMenuTab = tab) }
+    }
+
+    // Phone Storage Permission
+    fun refreshPhoneStorageStatus() {
+        val granted = phoneStorage.hasAllFilesAccess()
+        val prev = _uiState.value.hasPhoneStoragePermission
+        _uiState.update {
+            it.copy(
+                hasPhoneStoragePermission = granted,
+                externalStorageSummary = if (granted) {
+                    "Full Phone Storage (D:) access granted"
+                } else {
+                    "Phone Storage restricted (tap Grant Access in D: or Settings)"
+                }
+            )
+        }
+        if (granted && (!prev || _uiState.value.explorerLocation == ExplorerLocation.PHONE_STORAGE)) {
+            refreshExplorer()
+        }
+    }
+
+    fun openPhoneStorageSettings() {
+        phoneStorage.openAllFilesSettings()
     }
 
     private fun startHostBridge() {
@@ -415,15 +498,12 @@ class AeroDeskController(
                 )
             }
 
-            val extSummary = workspaceFs.tryListExternalStorageSummary()
-
             _uiState.update { state ->
                 state.copy(
                     isProfiling = false,
                     profile = profile,
                     privilegeSnapshot = snapshot,
                     backendCards = cards,
-                    externalStorageSummary = extSummary,
                     notifications = buildNotifications(profile, state.telemetry)
                 )
             }
@@ -628,6 +708,7 @@ class AeroDeskController(
             )
         }
         refreshDesktopFolders()
+        refreshAndroidApps()
         refreshProfile()
     }
 
@@ -947,29 +1028,47 @@ class AeroDeskController(
         }
     }
 
-    // File Explorer operations
+    // File Explorer operations (Workspace + Phone Storage D:)
     fun navigateExplorer(
         location: ExplorerLocation,
         explicitRelPath: String? = null,
         pushHistory: Boolean = true
     ) {
         val prevState = _uiState.value
-        val targetRel = explicitRelPath ?: location.relPath ?: prevState.explorerRelPath
+        val hasPhonePerm = phoneStorage.hasAllFilesAccess()
+
+        val targetRel = when (location) {
+            ExplorerLocation.PHONE_STORAGE -> explicitRelPath ?: ""
+            else -> explicitRelPath ?: location.relPath ?: prevState.explorerRelPath
+        }
+
+        var restrictedNotice: String? = null
+        var statusMsg: String? = null
+
         val entries = when (location) {
             ExplorerLocation.DESKTOP,
             ExplorerLocation.DOWNLOADS,
             ExplorerLocation.DOCUMENTS,
             ExplorerLocation.PICTURES,
             ExplorerLocation.RECYCLE_BIN -> workspaceFs.list(targetRel).getOrDefault(emptyList())
+            ExplorerLocation.PHONE_STORAGE -> {
+                val res = phoneStorage.list(targetRel)
+                restrictedNotice = res.restrictedNotice
+                statusMsg = res.error
+                res.entries
+            }
             ExplorerLocation.Z_DRIVE -> listHostBridgeZDrive()
             else -> emptyList()
         }
 
         _uiState.update { state ->
-            val back = if (pushHistory &&
-                (state.explorerLocation != location || state.explorerRelPath != targetRel)
-            ) {
-                (state.explorerBackStack + (state.explorerLocation to state.explorerRelPath)).takeLast(20)
+            val prevPath = if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+                state.phoneStorageRelPath
+            } else {
+                state.explorerRelPath
+            }
+            val back = if (pushHistory && (state.explorerLocation != location || prevPath != targetRel)) {
+                (state.explorerBackStack + (state.explorerLocation to prevPath)).takeLast(20)
             } else {
                 state.explorerBackStack
             }
@@ -978,13 +1077,16 @@ class AeroDeskController(
             }
             state.copy(
                 windows = updatedWinTitle,
+                hasPhoneStoragePermission = hasPhonePerm,
                 explorerLocation = location,
-                explorerRelPath = targetRel,
+                explorerRelPath = if (location == ExplorerLocation.PHONE_STORAGE) state.explorerRelPath else targetRel,
+                phoneStorageRelPath = if (location == ExplorerLocation.PHONE_STORAGE) targetRel else state.phoneStorageRelPath,
+                phoneRestrictedNotice = restrictedNotice,
                 explorerEntries = sortEntries(entries, state.explorerSortMode),
                 explorerBackStack = back,
                 explorerForwardStack = if (pushHistory) emptyList() else state.explorerForwardStack,
                 explorerSelectedRelPath = null,
-                explorerStatusMessage = null
+                explorerStatusMessage = statusMsg
             )
         }
     }
@@ -1006,7 +1108,12 @@ class AeroDeskController(
         val state = _uiState.value
         val prev = state.explorerBackStack.lastOrNull() ?: return
         val newBack = state.explorerBackStack.dropLast(1)
-        val newForward = state.explorerForwardStack + (state.explorerLocation to state.explorerRelPath)
+        val currPath = if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+            state.phoneStorageRelPath
+        } else {
+            state.explorerRelPath
+        }
+        val newForward = state.explorerForwardStack + (state.explorerLocation to currPath)
         _uiState.update { it.copy(explorerBackStack = newBack, explorerForwardStack = newForward) }
         navigateExplorer(prev.first, prev.second, pushHistory = false)
     }
@@ -1015,7 +1122,12 @@ class AeroDeskController(
         val state = _uiState.value
         val next = state.explorerForwardStack.lastOrNull() ?: return
         val newForward = state.explorerForwardStack.dropLast(1)
-        val newBack = state.explorerBackStack + (state.explorerLocation to state.explorerRelPath)
+        val currPath = if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+            state.phoneStorageRelPath
+        } else {
+            state.explorerRelPath
+        }
+        val newBack = state.explorerBackStack + (state.explorerLocation to currPath)
         _uiState.update { it.copy(explorerBackStack = newBack, explorerForwardStack = newForward) }
         navigateExplorer(next.first, next.second, pushHistory = false)
     }
@@ -1037,6 +1149,17 @@ class AeroDeskController(
             return
         }
 
+        if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+            val curr = state.phoneStorageRelPath.trim('/')
+            if (curr.isEmpty()) {
+                navigateExplorer(ExplorerLocation.THIS_PC)
+            } else {
+                val parent = curr.substringBeforeLast('/', "")
+                navigateExplorer(ExplorerLocation.PHONE_STORAGE, parent)
+            }
+            return
+        }
+
         val currentRel = state.explorerRelPath.trim('/')
         if (currentRel.contains('/')) {
             val parent = currentRel.substringBeforeLast('/')
@@ -1048,12 +1171,20 @@ class AeroDeskController(
 
     fun refreshExplorer() {
         val state = _uiState.value
-        if (state.explorerLocation == ExplorerLocation.SAF_TREE && state.safTreeUri != null) {
-            val list = workspaceFs.listSafTree(state.safTreeUri, state.safCurrentDocId)
-                .getOrDefault(emptyList())
-            _uiState.update { it.copy(safEntries = list) }
-        } else {
-            navigateExplorer(state.explorerLocation, state.explorerRelPath, pushHistory = false)
+        when (state.explorerLocation) {
+            ExplorerLocation.SAF_TREE -> {
+                if (state.safTreeUri != null) {
+                    val list = workspaceFs.listSafTree(state.safTreeUri, state.safCurrentDocId)
+                        .getOrDefault(emptyList())
+                    _uiState.update { it.copy(safEntries = list) }
+                }
+            }
+            ExplorerLocation.PHONE_STORAGE -> {
+                navigateExplorer(ExplorerLocation.PHONE_STORAGE, state.phoneStorageRelPath, pushHistory = false)
+            }
+            else -> {
+                navigateExplorer(state.explorerLocation, state.explorerRelPath, pushHistory = false)
+            }
         }
         refreshDesktopFolders()
     }
@@ -1117,9 +1248,20 @@ class AeroDeskController(
     }
 
     fun openExplorerEntry(entry: WorkspaceEntry) {
+        val loc = _uiState.value.explorerLocation
         if (entry.isDirectory) {
-            navigateExplorer(_uiState.value.explorerLocation, entry.relativePath)
-        } else if (_uiState.value.explorerLocation != ExplorerLocation.Z_DRIVE) {
+            navigateExplorer(loc, entry.relativePath)
+            return
+        }
+        if (loc == ExplorerLocation.PHONE_STORAGE) {
+            phoneStorage.openFile(entry.relativePath).onFailure { err ->
+                _uiState.update {
+                    it.copy(explorerStatusMessage = "Cannot open file: ${err.message}")
+                }
+            }
+            return
+        }
+        if (loc != ExplorerLocation.Z_DRIVE) {
             val content = workspaceFs.readText(entry.relativePath)
                 .getOrElse { "Binary or unreadable file (${entry.sizeBytes} bytes)." }
             _uiState.update {
@@ -1139,35 +1281,44 @@ class AeroDeskController(
 
     fun createExplorerFolder(name: String) {
         val state = _uiState.value
+        if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+            phoneStorage.createFolder(state.phoneStorageRelPath, name)
+                .onSuccess { refreshExplorer() }
+                .onFailure { err -> _uiState.update { it.copy(explorerStatusMessage = err.message) } }
+            return
+        }
         val parentRel = state.explorerLocation.relPath?.let {
             if (state.explorerRelPath.startsWith(it)) state.explorerRelPath else it
         } ?: return
         workspaceFs.createFolder(parentRel, name)
-            .onSuccess {
-                refreshExplorer()
-            }
-            .onFailure { err ->
-                _uiState.update { it.copy(explorerStatusMessage = err.message) }
-            }
+            .onSuccess { refreshExplorer() }
+            .onFailure { err -> _uiState.update { it.copy(explorerStatusMessage = err.message) } }
     }
 
     fun renameSelectedExplorerEntry(newName: String) {
-        val sel = _uiState.value.explorerSelectedRelPath ?: return
-        workspaceFs.rename(sel, newName)
-            .onSuccess {
-                refreshExplorer()
-            }
-            .onFailure { err ->
-                _uiState.update { it.copy(explorerStatusMessage = err.message) }
-            }
+        val state = _uiState.value
+        val sel = state.explorerSelectedRelPath ?: return
+        val res = if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+            phoneStorage.rename(sel, newName)
+        } else {
+            workspaceFs.rename(sel, newName)
+        }
+        res.onSuccess { refreshExplorer() }
+            .onFailure { err -> _uiState.update { it.copy(explorerStatusMessage = err.message) } }
     }
 
     fun copyOrCutSelected(isCut: Boolean) {
-        val sel = _uiState.value.explorerSelectedRelPath ?: return
+        val state = _uiState.value
+        val sel = state.explorerSelectedRelPath ?: return
         val name = sel.substringAfterLast('/')
         _uiState.update {
             it.copy(
-                explorerClipboard = ClipboardItem(sel, name, isCut),
+                explorerClipboard = ClipboardItem(
+                    relativePath = sel,
+                    name = name,
+                    isCut = isCut,
+                    isPhoneStorage = state.explorerLocation == ExplorerLocation.PHONE_STORAGE
+                ),
                 explorerStatusMessage = "${if (isCut) "Cut" else "Copied"} '$name'"
             )
         }
@@ -1176,45 +1327,55 @@ class AeroDeskController(
     fun pasteIntoCurrentFolder() {
         val state = _uiState.value
         val clip = state.explorerClipboard ?: return
-        val destRel = state.explorerLocation.relPath?.let {
-            if (state.explorerRelPath.startsWith(it)) state.explorerRelPath else it
-        } ?: return
-        workspaceFs.copyOrMove(clip.relativePath, destRel, move = clip.isCut)
-            .onSuccess {
-                _uiState.update {
-                    it.copy(
-                        explorerClipboard = if (clip.isCut) null else clip,
-                        explorerStatusMessage = "Pasted '${clip.name}'"
-                    )
-                }
-                refreshExplorer()
+        val isDestPhone = state.explorerLocation == ExplorerLocation.PHONE_STORAGE
+
+        if (clip.isPhoneStorage != isDestPhone) {
+            _uiState.update {
+                it.copy(explorerStatusMessage = "Cross-drive paste between C: and D: is not enabled in Milestone 1.")
             }
-            .onFailure { err ->
-                _uiState.update { it.copy(explorerStatusMessage = err.message) }
+            return
+        }
+
+        val res = if (isDestPhone) {
+            phoneStorage.copyOrMove(clip.relativePath, state.phoneStorageRelPath, move = clip.isCut)
+        } else {
+            val destRel = state.explorerLocation.relPath?.let {
+                if (state.explorerRelPath.startsWith(it)) state.explorerRelPath else it
+            } ?: return
+            workspaceFs.copyOrMove(clip.relativePath, destRel, move = clip.isCut)
+        }
+
+        res.onSuccess {
+            _uiState.update {
+                it.copy(
+                    explorerClipboard = if (clip.isCut) null else clip,
+                    explorerStatusMessage = "Pasted '${clip.name}'"
+                )
             }
+            refreshExplorer()
+        }.onFailure { err ->
+            _uiState.update { it.copy(explorerStatusMessage = err.message) }
+        }
     }
 
     fun deleteSelectedExplorerEntry() {
-        val sel = _uiState.value.explorerSelectedRelPath ?: return
-        workspaceFs.softDelete(sel)
-            .onSuccess {
-                refreshExplorer()
-            }
-            .onFailure { err ->
-                _uiState.update { it.copy(explorerStatusMessage = err.message) }
-            }
+        val state = _uiState.value
+        val sel = state.explorerSelectedRelPath ?: return
+        val res = if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+            phoneStorage.deletePermanent(sel)
+        } else {
+            workspaceFs.softDelete(sel)
+        }
+        res.onSuccess { refreshExplorer() }
+            .onFailure { err -> _uiState.update { it.copy(explorerStatusMessage = err.message) } }
     }
 
     fun restoreSelectedFromRecycleBin() {
         val sel = _uiState.value.explorerSelectedRelPath ?: return
         val itemName = sel.substringAfterLast('/')
         workspaceFs.restoreFromRecycleBin(itemName)
-            .onSuccess {
-                refreshExplorer()
-            }
-            .onFailure { err ->
-                _uiState.update { it.copy(explorerStatusMessage = err.message) }
-            }
+            .onSuccess { refreshExplorer() }
+            .onFailure { err -> _uiState.update { it.copy(explorerStatusMessage = err.message) } }
     }
 
     fun restoreAllRecycleBin() {

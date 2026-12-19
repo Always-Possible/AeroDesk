@@ -57,7 +57,8 @@ data class PersonalizationState(
     val showDesktopIcons: Boolean = true,
     val singleTapOpen: Boolean = true,
     val touchMode: Boolean = true,
-    val brightnessPreview: Float = 0.85f
+    val brightnessPreview: Float = 0.85f,
+    val pinnedAndroidPackages: Set<String> = emptySet()
 )
 
 class PersonalizationPrefs(context: Context) {
@@ -97,7 +98,9 @@ class PersonalizationPrefs(context: Context) {
             showDesktopIcons = prefs.getBoolean(KEY_SHOW_ICONS, true),
             singleTapOpen = prefs.getBoolean(KEY_SINGLE_TAP, true),
             touchMode = prefs.getBoolean(KEY_TOUCH_MODE, true),
-            brightnessPreview = prefs.getFloat(KEY_BRIGHTNESS, 0.85f).coerceIn(0.25f, 1.0f)
+            brightnessPreview = prefs.getFloat(KEY_BRIGHTNESS, 0.85f).coerceIn(0.25f, 1.0f),
+            pinnedAndroidPackages = prefs.getStringSet(KEY_PINNED_ANDROID_APPS, emptySet())
+                ?.toSet().orEmpty()
         )
     }
 
@@ -114,6 +117,7 @@ class PersonalizationPrefs(context: Context) {
             .putBoolean(KEY_SINGLE_TAP, state.singleTapOpen)
             .putBoolean(KEY_TOUCH_MODE, state.touchMode)
             .putFloat(KEY_BRIGHTNESS, state.brightnessPreview)
+            .putStringSet(KEY_PINNED_ANDROID_APPS, state.pinnedAndroidPackages)
             .apply()
     }
 
@@ -153,5 +157,6 @@ class PersonalizationPrefs(context: Context) {
         private const val KEY_SINGLE_TAP = "single_tap_open"
         private const val KEY_TOUCH_MODE = "touch_mode"
         private const val KEY_BRIGHTNESS = "brightness_preview"
+        private const val KEY_PINNED_ANDROID_APPS = "pinned_android_apps"
     }
 }

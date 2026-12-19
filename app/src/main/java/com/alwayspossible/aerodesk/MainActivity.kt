@@ -40,6 +40,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::controller.isInitialized) {
+            controller.refreshPhoneStorageStatus()
+            controller.refreshAndroidApps()
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {

@@ -2,6 +2,7 @@
 
 # Preserve AeroDesk app, profiler, privilege bridge, host bridge, backend stubs, and manifests
 -keep class com.alwayspossible.aerodesk.** { *; }
+-keep class androidx.core.content.FileProvider { *; }
 -keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
 
 # Preserve Android SDK org.json & EGL/GLES interop classes
