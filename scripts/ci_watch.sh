@@ -3,27 +3,30 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: scripts/ci_watch.sh <--check|--status|--wait|--wait-full> [--branch <name>] [--export-downloads]
+Usage: scripts/ci_watch.sh <--check|--status|--wait|--wait-full|--clean> [--branch <name>] [--export-downloads] [--no-download]
 
 Modes:
   --check             Exit non-zero if target branch has a queued/in_progress CI run
   --status            Print a single-shot status line for the latest CI run
   --wait              Poll every 30s (max 120s); download & verify aerodesk-apk on success
   --wait-full         Poll every 30s (max 600s); download & verify aerodesk-apk on success
+  --clean             Remove all cached build files inside /home/always-possible/AeroDesk-builds
 
 Options:
   --branch <name>     Target branch or tag name (default: current branch, or 'main' if detached)
-  --export-downloads  Copy verified APK into Android Downloads/AeroDesk if writable
+  --export-downloads  Copy verified APK as AeroDesk-latest.apk into Android Downloads/AeroDesk
+  --no-download       Skip downloading artifacts locally when waiting for CI completion
 EOF
 }
 
 MODE=""
 TARGET_BRANCH=""
 EXPORT_DOWNLOADS=0
+NO_DOWNLOAD=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --check|--status|--wait|--wait-full)
+        --check|--status|--wait|--wait-full|--clean)
             if [[ -n "$MODE" ]]; then
                 echo "Error: multiple mode flags specified ($MODE and $1)." >&2
                 exit 1
@@ -41,6 +44,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --export-downloads)
             EXPORT_DOWNLOADS=1
+            shift
+            ;;
+        --no-download)
+            NO_DOWNLOAD=1
             shift
             ;;
         -h|--help)
@@ -64,6 +71,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOCK_FILE="$REPO_ROOT/.ci-lock"
 BUILDS_DIR="/home/always-possible/AeroDesk-builds"
+
+if [[ "$MODE" == "--clean" ]]; then
+    if [[ -d "$BUILDS_DIR" ]]; then
+        find "$BUILDS_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+        echo "Cleaned cached CI builds in $BUILDS_DIR."
+    else
+        echo "Nothing to clean ($BUILDS_DIR does not exist)."
+    fi
+    exit 0
+fi
 
 cleanup() {
     rm -f "$LOCK_FILE" 2>/dev/null || true
@@ -110,7 +127,7 @@ notify_termux() {
 }
 
 set +e
-python3 - "$MODE" "$TARGET_BRANCH" "$REMOTE_URL" "$BUILDS_DIR" "$EXPORT_DOWNLOADS" <<'PYEOF'
+python3 - "$MODE" "$TARGET_BRANCH" "$REMOTE_URL" "$BUILDS_DIR" "$EXPORT_DOWNLOADS" "$NO_DOWNLOAD" <<'PYEOF'
 import hashlib
 import json
 import os
@@ -123,8 +140,14 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-mode, branch, remote_url, builds_dir, export_flag = sys.argv[1:6]
+mode, branch, remote_url, builds_dir, export_flag, no_download_flag = sys.argv[1:7]
 export_downloads = export_flag == "1"
+no_download = no_download_flag == "1"
+
+try:
+    keep_builds = max(1, int(os.environ.get("AERODESK_KEEP_BUILDS", "1")))
+except ValueError:
+    keep_builds = 1
 
 
 def parse_owner_repo(url: str) -> str:
@@ -239,13 +262,43 @@ def try_export_to_downloads(apk_path: str) -> None:
             continue
         try:
             os.makedirs(target_dir, exist_ok=True)
-            dest = os.path.join(target_dir, os.path.basename(apk_path))
+            dest = os.path.join(target_dir, "AeroDesk-latest.apk")
             shutil.copy2(apk_path, dest)
             print(f"Exported APK to Downloads: {dest}")
             return
         except OSError:
             continue
     print("Downloads export skipped (Android Download directory not mounted/writable).")
+
+
+def prune_old_builds(keep_run_dir: str) -> None:
+    if not os.path.isdir(builds_dir):
+        return
+
+    # Remove any stray zip archives at builds_dir root
+    for entry in os.listdir(builds_dir):
+        entry_path = os.path.join(builds_dir, entry)
+        if os.path.isfile(entry_path) and entry.endswith(".zip"):
+            os.remove(entry_path)
+
+    run_dirs = []
+    for entry in os.listdir(builds_dir):
+        full = os.path.join(builds_dir, entry)
+        if os.path.isdir(full) and entry.startswith("run-"):
+            try:
+                num_id = int(entry.split("-", 1)[1])
+            except ValueError:
+                num_id = 0
+            is_current = 1 if os.path.abspath(full) == os.path.abspath(keep_run_dir) else 0
+            run_dirs.append((is_current, os.path.getmtime(full), num_id, full))
+
+    run_dirs.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    pruned = 0
+    for _, _, _, old_dir in run_dirs[keep_builds:]:
+        shutil.rmtree(old_dir, ignore_errors=True)
+        pruned += 1
+    if pruned > 0:
+        print(f"Pruned {pruned} old build folder(s) (keeping latest {keep_builds}).")
 
 
 def download_and_verify_artifact(owner_repo: str, run_id: int, token: str) -> None:
@@ -260,10 +313,13 @@ def download_and_verify_artifact(owner_repo: str, run_id: int, token: str) -> No
     os.makedirs(run_dir, exist_ok=True)
     zip_path = os.path.join(run_dir, "aerodesk-apk.zip")
 
-    download_file(target["archive_download_url"], token, zip_path)
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        zf.extractall(run_dir)
-    os.remove(zip_path)
+    try:
+        download_file(target["archive_download_url"], token, zip_path)
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(run_dir)
+    finally:
+        if os.path.isfile(zip_path):
+            os.remove(zip_path)
 
     apk_files = [f for f in os.listdir(run_dir) if f.endswith(".apk")]
     if not apk_files:
@@ -298,6 +354,12 @@ def download_and_verify_artifact(owner_repo: str, run_id: int, token: str) -> No
         print(f"SHA-256 ({status_note}): {actual_sha}")
         if export_downloads:
             try_export_to_downloads(apk_path)
+
+    # Ensure no stray zip remains in run_dir and prune older builds
+    for item in os.listdir(run_dir):
+        if item.endswith(".zip"):
+            os.remove(os.path.join(run_dir, item))
+    prune_old_builds(run_dir)
 
 
 def main() -> int:
@@ -350,7 +412,10 @@ def main() -> int:
 
             if status == "completed":
                 if conclusion == "success":
-                    download_and_verify_artifact(owner_repo, run_id, token)
+                    if no_download:
+                        print(f"CI completed successfully (--no-download active): {run.get('html_url')}")
+                    else:
+                        download_and_verify_artifact(owner_repo, run_id, token)
                     return 10
                 print(f"CI failed on run #{run_id} (conclusion={conclusion}): {run.get('html_url')}")
                 return 11
