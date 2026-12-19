@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Concept 3: Jet-black L-frame window -->
+    <path
+        android:fillColor="#0F0F14"
+        android:pathData="M24,35 A9,9 0 0,1 33,26 L53,26 L47,39 L40,39 L37,42 L37,68 L40,71 L66,71 L69,68 L69,61 L82,55 L82,75 A9,9 0 0,1 73,84 L33,84 A9,9 0 0,1 24,75 Z" />
+    <!-- Concept 3: Vivid electric-violet diagonal pop-out arrow -->
+    <path
+        android:fillColor="#7C3AED"
+        android:pathData="M60,24 L84,24 L84,48 L73,48 L73,42 L51,64 L44,57 L66,35 L60,35 Z" />
+</vector>

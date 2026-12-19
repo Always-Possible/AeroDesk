@@ -4,54 +4,12 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Rear translucent slate floating window -->
+    <!-- Concept 3: Jet-black L-frame window centered inside 66x66 safe zone (24..84) -->
     <path
-        android:fillColor="#1E293B"
-        android:fillAlpha="0.90"
-        android:strokeColor="#64748B"
-        android:strokeWidth="1.5"
-        android:strokeAlpha="0.75"
-        android:pathData="M26,28L66,28A6,6 0 0,1 72,34L72,62A6,6 0 0,1 66,68L26,68A6,6 0 0,1 20,62L20,34A6,6 0 0,1 26,28Z" />
-    <!-- Rear window titlebar accent -->
+        android:fillColor="#0F0F14"
+        android:pathData="M24,35 A9,9 0 0,1 33,26 L53,26 L47,39 L40,39 L37,42 L37,68 L40,71 L66,71 L69,68 L69,61 L82,55 L82,75 A9,9 0 0,1 73,84 L33,84 A9,9 0 0,1 24,75 Z" />
+    <!-- Concept 3: Vivid electric-violet diagonal pop-out arrow -->
     <path
-        android:fillColor="#475569"
-        android:fillAlpha="0.65"
-        android:pathData="M24,33L68,33L68,37L24,37Z" />
-
-    <!-- Foreground translucent cyan floating window -->
-    <path
-        android:fillColor="#0F172A"
-        android:fillAlpha="0.88"
-        android:strokeColor="#38BDF8"
-        android:strokeWidth="2.0"
-        android:pathData="M40,40L82,40A7,7 0 0,1 89,47L89,75A7,7 0 0,1 82,82L40,82A7,7 0 0,1 33,75L33,47A7,7 0 0,1 40,40Z" />
-    <!-- Liquid-glass top sheen inside foreground window -->
-    <path
-        android:fillColor="#38BDF8"
-        android:fillAlpha="0.28"
-        android:pathData="M36,44L86,44L86,52L36,52Z" />
-    <!-- Window caption dots -->
-    <path
-        android:fillColor="#7DD3FC"
-        android:pathData="M75,48m-2,0a2,2 0 1,0 4,0a2,2 0 1,0 -4,0" />
-    <path
-        android:fillColor="#38BDF8"
-        android:pathData="M81,48m-2,0a2,2 0 1,0 4,0a2,2 0 1,0 -4,0" />
-    <!-- Stylized geometric AeroDesk pane glyph -->
-    <path
-        android:fillColor="#7DD3FC"
-        android:fillAlpha="0.90"
-        android:pathData="M44,58h14v7h-14z" />
-    <path
-        android:fillColor="#38BDF8"
-        android:fillAlpha="0.85"
-        android:pathData="M61,58h16v7h-16z" />
-    <path
-        android:fillColor="#0284C7"
-        android:fillAlpha="0.95"
-        android:pathData="M44,68h14v7h-14z" />
-    <path
-        android:fillColor="#BAE6FD"
-        android:fillAlpha="0.90"
-        android:pathData="M61,68h16v7h-16z" />
+        android:fillColor="#7C3AED"
+        android:pathData="M60,24 L84,24 L84,48 L73,48 L73,42 L51,64 L44,57 L66,35 L60,35 Z" />
 </vector>

@@ -3,6 +3,7 @@
 package com.alwayspossible.aerodesk.ui.screens
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,10 +21,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alwayspossible.aerodesk.BuildConfig
@@ -31,9 +35,12 @@ import com.alwayspossible.aerodesk.R
 import com.alwayspossible.aerodesk.ui.components.GlassCard
 import com.alwayspossible.aerodesk.ui.components.KeyValueRow
 import com.alwayspossible.aerodesk.ui.components.StatusPill
+import com.alwayspossible.aerodesk.ui.theme.AeroMonoFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
 
 private const val REPO_URL = "https://github.com/alwayspossible0-pixal/AeroDesk"
+private val BrandViolet = Color(0xFF7C3AED)
+private val BrandInk = Color(0xFF0F0F14)
 
 @Composable
 fun AboutScreen() {
@@ -47,6 +54,7 @@ fun AboutScreen() {
         else -> palette.amber
     }
     val signingState = if (BuildConfig.IS_SIGNED_RELEASE) "Signed Release" else "Debug Build"
+    val deskWordColor = if (palette.isDark) Color.White else BrandInk
 
     Column(
         modifier = Modifier
@@ -63,18 +71,14 @@ fun AboutScreen() {
             ) {
                 Box(
                     modifier = Modifier
-                        .size(64.dp)
-                        .clip(RoundedCornerShape(16.dp)),
+                        .size(60.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.ic_launcher_background),
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
-                        contentDescription = "AeroDesk Launcher Icon",
+                        painter = painterResource(id = R.drawable.ic_aerodesk_mark),
+                        contentDescription = "AeroDesk Brand Mark",
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -84,10 +88,15 @@ fun AboutScreen() {
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "AeroDesk",
-                        color = palette.textPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(color = BrandViolet, fontWeight = FontWeight.Bold)) {
+                                append("Aero")
+                            }
+                            withStyle(SpanStyle(color = deskWordColor, fontWeight = FontWeight.Bold)) {
+                                append("Desk")
+                            }
+                        },
+                        fontSize = 19.sp
                     )
                     Text(
                         text = "Powered by Always Possible",
@@ -150,7 +159,7 @@ fun AboutScreen() {
                     text = REPO_URL,
                     color = palette.accent,
                     fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = AeroMonoFamily,
                     modifier = Modifier.weight(0.58f)
                 )
             }
