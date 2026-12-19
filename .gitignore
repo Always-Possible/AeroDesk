@@ -1,0 +1,35 @@
+# Android & Gradle build outputs
+*.iml
+.gradle/
+/build/
+*/build/
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+local.properties
+
+# Signing keys & secrets (NEVER commit)
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+.env
+*.pem
+
+# Heavy binaries, runtime packs & disk images (host via GitHub Releases)
+*.iso
+*.img
+*.tar.zst
+*.tar.xz
+*.apk
+*.aab
+*.so
+!app/src/main/jniLibs/**/*.so
+
+# OS & scratch files
+.DS_Store
+Thumbs.db
+*.log
+scratch/
+tmp/
