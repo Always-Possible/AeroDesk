@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,26 +31,28 @@ import com.alwayspossible.aerodesk.R
 import com.alwayspossible.aerodesk.ui.components.GlassCard
 import com.alwayspossible.aerodesk.ui.components.KeyValueRow
 import com.alwayspossible.aerodesk.ui.components.StatusPill
-import com.alwayspossible.aerodesk.ui.theme.AeroColors
+import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
 
 private const val REPO_URL = "https://github.com/alwayspossible0-pixal/AeroDesk"
 
 @Composable
 fun AboutScreen() {
+    val palette = LocalAeroPalette.current
     val uriHandler = LocalUriHandler.current
     val channelBadge = BuildConfig.RELEASE_CHANNEL.uppercase().ifEmpty { "ALPHA" }
     val channelColor = when (channelBadge) {
-        "STABLE" -> AeroColors.AccentGreen
-        "RC" -> AeroColors.AccentCyan
-        "BETA" -> AeroColors.AccentCyanSoft
-        else -> AeroColors.AccentAmber
+        "STABLE" -> palette.green
+        "RC" -> palette.accent
+        "BETA" -> palette.accentSoft
+        else -> palette.amber
     }
     val signingState = if (BuildConfig.IS_SIGNED_RELEASE) "Signed Release" else "Debug Build"
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         GlassCard {
@@ -82,13 +85,13 @@ fun AboutScreen() {
                 ) {
                     Text(
                         text = "AeroDesk",
-                        color = AeroColors.TextPrimary,
+                        color = palette.textPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = "Powered by Always Possible",
-                        color = AeroColors.AccentCyanSoft,
+                        color = palette.accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -96,11 +99,7 @@ fun AboutScreen() {
                         StatusPill(text = channelBadge, color = channelColor)
                         StatusPill(
                             text = signingState,
-                            color = if (BuildConfig.IS_SIGNED_RELEASE) {
-                                AeroColors.AccentGreen
-                            } else {
-                                AeroColors.TextSecondary
-                            }
+                            color = if (BuildConfig.IS_SIGNED_RELEASE) palette.green else palette.textSecondary
                         )
                     }
                 }
@@ -110,7 +109,7 @@ fun AboutScreen() {
         GlassCard {
             Text(
                 text = "Build Metadata",
-                color = AeroColors.TextPrimary,
+                color = palette.textPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -124,7 +123,7 @@ fun AboutScreen() {
         GlassCard {
             Text(
                 text = "Licensing & Repository",
-                color = AeroColors.TextPrimary,
+                color = palette.textPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -143,13 +142,13 @@ fun AboutScreen() {
             ) {
                 Text(
                     text = "GitHub Repository",
-                    color = AeroColors.TextSecondary,
+                    color = palette.textSecondary,
                     fontSize = 12.sp,
                     modifier = Modifier.weight(0.42f)
                 )
                 Text(
                     text = REPO_URL,
-                    color = AeroColors.AccentCyan,
+                    color = palette.accent,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.weight(0.58f)
@@ -160,7 +159,7 @@ fun AboutScreen() {
         GlassCard {
             Text(
                 text = "Third-Party Notices Summary",
-                color = AeroColors.TextPrimary,
+                color = palette.textPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -169,7 +168,7 @@ fun AboutScreen() {
                     "Planned Milestone 2 downloadable runtime packs reference Mesa Turnip, Vortek, bcn_layer, Wine, DXVK, " +
                     "vkd3d-proton, and ARM64 Linux developer toolchains under their respective upstream open-source licenses " +
                     "(see THIRD_PARTY_NOTICES.md). Remote Windows (RDP/Moonlight) is deferred to v2.",
-                color = AeroColors.TextSecondary,
+                color = palette.textSecondary,
                 fontSize = 11.sp
             )
         }

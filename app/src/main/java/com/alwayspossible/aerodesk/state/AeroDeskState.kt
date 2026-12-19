@@ -3,6 +3,8 @@
 package com.alwayspossible.aerodesk.state
 
 import android.content.Context
+import android.net.Uri
+import android.text.format.Formatter
 import com.alwayspossible.aerodesk.backend.AvfVmBackend
 import com.alwayspossible.aerodesk.backend.BackendPrepareResult
 import com.alwayspossible.aerodesk.backend.LinuxDevBackend
@@ -18,6 +20,10 @@ import com.alwayspossible.aerodesk.manifests.PackManager
 import com.alwayspossible.aerodesk.manifests.PackManifest
 import com.alwayspossible.aerodesk.privilege.PrivilegeManager
 import com.alwayspossible.aerodesk.privilege.PrivilegeSnapshot
+import com.alwayspossible.aerodesk.ui.components.DesktopGlyph
+import com.alwayspossible.aerodesk.workspace.SafEntry
+import com.alwayspossible.aerodesk.workspace.WorkspaceEntry
+import com.alwayspossible.aerodesk.workspace.WorkspaceFs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,13 +36,26 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-enum class WindowKind(val defaultTitle: String) {
-    PROFILER("Device Profiler"),
-    EXPLORER("File Explorer (Z:\\)"),
-    BACKENDS("Runtime Backends & Packs"),
-    SETTINGS("Settings & Host Bridge"),
-    ABOUT("About AeroDesk")
+enum class WindowKind(val defaultTitle: String, val glyph: DesktopGlyph) {
+    EXPLORER("File Explorer", DesktopGlyph.FILE_EXPLORER),
+    TERMINAL("AeroDesk Terminal", DesktopGlyph.TERMINAL),
+    TASK_MANAGER("Task Manager", DesktopGlyph.TASK_MANAGER),
+    SETTINGS("Settings", DesktopGlyph.SETTINGS),
+    APPS_RUNTIMES("Apps & Runtimes", DesktopGlyph.APPS_RUNTIMES),
+    ABOUT("About AeroDesk", DesktopGlyph.ABOUT)
+}
+
+enum class SnapLayout {
+    NONE,
+    FULL,
+    LEFT_HALF,
+    RIGHT_HALF,
+    TOP_LEFT,
+    BOTTOM_RIGHT
 }
 
 data class DesktopWindow(
@@ -49,13 +68,66 @@ data class DesktopWindow(
     val heightDp: Float,
     val minimized: Boolean = false,
     val maximized: Boolean = false,
+    val snapLayout: SnapLayout = SnapLayout.NONE,
     val zIndex: Int = 1
 )
 
-data class ExplorerEntry(
+enum class ExplorerLocation(val label: String, val relPath: String?) {
+    HOME("Home", null),
+    DESKTOP("Desktop", "Desktop"),
+    DOWNLOADS("Downloads", "Downloads"),
+    DOCUMENTS("Documents", "Documents"),
+    PICTURES("Pictures", "Pictures"),
+    THIS_PC("This PC", null),
+    RECYCLE_BIN("Recycle Bin", "RecycleBin"),
+    Z_DRIVE("Z:\\ (Runtime Preview)", null),
+    SAF_TREE("Phone Folder", null)
+}
+
+enum class ExplorerViewMode {
+    GRID,
+    LIST
+}
+
+enum class DesktopSortMode {
+    NAME,
+    TYPE
+}
+
+enum class SettingsCategory(val label: String) {
+    SYSTEM("System"),
+    BLUETOOTH_DEVICES("Bluetooth & devices"),
+    NETWORK_INTERNET("Network & internet"),
+    PERSONALIZATION("Personalization"),
+    APPS("Apps"),
+    ACCOUNTS("Accounts"),
+    TIME_LANGUAGE("Time & language"),
+    PRIVACY_SECURITY("Privacy & security"),
+    DEVELOPER("Developer")
+}
+
+enum class TaskManagerTab(val label: String) {
+    PROCESSES("Processes"),
+    PERFORMANCE("Performance"),
+    SERVICES("Services")
+}
+
+enum class NotificationSeverity {
+    INFO,
+    WARNING
+}
+
+data class AeroNotification(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val severity: NotificationSeverity
+)
+
+data class ClipboardItem(
+    val relativePath: String,
     val name: String,
-    val isDirectory: Boolean,
-    val sizeBytes: Long
+    val isCut: Boolean
 )
 
 data class BackendCardState(
@@ -65,12 +137,23 @@ data class BackendCardState(
     val lastLaunchMessage: String? = null
 )
 
+data class RecommendedItem(
+    val title: String,
+    val subtitle: String,
+    val windowKind: WindowKind,
+    val explorerLocation: ExplorerLocation? = null
+)
+
 data class AeroDeskUiState(
+    val personalization: PersonalizationState = PersonalizationState(),
+    val isLocked: Boolean = false,
     val isProfiling: Boolean = true,
     val profile: DeviceProfile? = null,
     val privilegeSnapshot: PrivilegeSnapshot? = null,
     val forceUnrootedTestMode: Boolean = false,
     val telemetry: TelemetrySnapshot? = null,
+    val ramHistory: List<Float> = emptyList(),
+    val notifications: List<AeroNotification> = emptyList(),
     val hostBridgeRunning: Boolean = false,
     val hostBridgeSocketPath: String = "",
     val hostBridgeTokenPreview: String = "",
@@ -80,31 +163,73 @@ data class AeroDeskUiState(
     val backendCards: List<BackendCardState> = emptyList(),
     val packManifest: PackManifest? = null,
     val manifestError: String? = null,
-    val explorerCurrentRelativePath: String = "",
-    val explorerEntries: List<ExplorerEntry> = emptyList(),
-    val explorerError: String? = null,
-    val windows: List<DesktopWindow> = listOf(
-        DesktopWindow(
-            id = "win-profiler",
-            kind = WindowKind.PROFILER,
-            title = WindowKind.PROFILER.defaultTitle,
-            xDp = 16f,
-            yDp = 16f,
-            widthDp = 360f,
-            heightDp = 480f,
-            maximized = false,
-            zIndex = 1
-        )
-    ),
+    // Desktop & Overlays
+    val desktopFolders: List<WorkspaceEntry> = emptyList(),
+    val desktopSortMode: DesktopSortMode = DesktopSortMode.NAME,
+    val selectedDesktopId: String? = null,
     val startMenuOpen: Boolean = false,
-    val trayExpanded: Boolean = false
+    val startSearchFocused: Boolean = false,
+    val startSearchQuery: String = "",
+    val startShowAllApps: Boolean = false,
+    val startPowerMenuOpen: Boolean = false,
+    val taskViewOpen: Boolean = false,
+    val quickSettingsOpen: Boolean = false,
+    val calendarFlyoutOpen: Boolean = false,
+    val hiddenTrayOpen: Boolean = false,
+    val allMinimizedBeforeShowDesktop: Boolean = false,
+    val recommendedItems: List<RecommendedItem> = listOf(
+        RecommendedItem("Documents", "Workspace Folder", WindowKind.EXPLORER, ExplorerLocation.DOCUMENTS),
+        RecommendedItem("This PC", "Drives & Hardware", WindowKind.EXPLORER, ExplorerLocation.THIS_PC),
+        RecommendedItem("Settings", "Personalization & Security", WindowKind.SETTINGS)
+    ),
+    // Windows
+    val windows: List<DesktopWindow> = emptyList(),
+    // File Explorer
+    val explorerLocation: ExplorerLocation = ExplorerLocation.THIS_PC,
+    val explorerRelPath: String = "Desktop",
+    val explorerEntries: List<WorkspaceEntry> = emptyList(),
+    val explorerBackStack: List<Pair<ExplorerLocation, String>> = emptyList(),
+    val explorerForwardStack: List<Pair<ExplorerLocation, String>> = emptyList(),
+    val explorerViewMode: ExplorerViewMode = ExplorerViewMode.LIST,
+    val explorerSortMode: DesktopSortMode = DesktopSortMode.NAME,
+    val explorerSearchQuery: String = "",
+    val explorerSelectedRelPath: String? = null,
+    val explorerClipboard: ClipboardItem? = null,
+    val explorerStatusMessage: String? = null,
+    val explorerPropertiesOpen: Boolean = false,
+    val explorerPreviewFileTitle: String? = null,
+    val explorerPreviewFileContent: String? = null,
+    val safTreeUri: Uri? = null,
+    val safCurrentDocId: String? = null,
+    val safDocStack: List<String> = emptyList(),
+    val safEntries: List<SafEntry> = emptyList(),
+    val safTreeLabel: String = "Phone Folder",
+    val workspaceUsedBytes: Long = 0L,
+    val externalStorageSummary: String = "",
+    // Settings
+    val settingsCategory: SettingsCategory = SettingsCategory.SYSTEM,
+    val settingsSearchQuery: String = "",
+    // Task Manager
+    val taskManagerTab: TaskManagerTab = TaskManagerTab.PROCESSES,
+    // Terminal
+    val terminalLines: List<String> = listOf(
+        "AeroDesk Terminal [Version 1.0]",
+        "Powered by Always Possible. Type 'help' for built-in commands.",
+        ""
+    ),
+    val terminalCwdRel: String = "Desktop",
+    val terminalCommandHistory: List<String> = emptyList()
 )
 
-class AeroDeskController(context: Context) {
-
+class AeroDeskController(
+    context: Context,
+    private val onRequestExit: () -> Unit = {}
+) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private val personalizationPrefs = PersonalizationPrefs(appContext)
+    val workspaceFs = WorkspaceFs(appContext)
     private val profiler = CapabilityProfiler(appContext)
     private val privilegeManager = PrivilegeManager(appContext)
     private val hostBridgeDaemon = HostBridgeDaemon(appContext)
@@ -119,13 +244,20 @@ class AeroDeskController(context: Context) {
         AvfVmBackend()
     )
 
-    private val _uiState = MutableStateFlow(AeroDeskUiState())
+    private val _uiState = MutableStateFlow(
+        AeroDeskUiState(personalization = personalizationPrefs.load())
+    )
     val uiState: StateFlow<AeroDeskUiState> = _uiState.asStateFlow()
 
     private var telemetryJob: Job? = null
     private var nextZIndex = 2
+    private var viewportWidthDp: Float = 800f
+    private var viewportHeightDp: Float = 400f
 
     fun initialize() {
+        workspaceFs.ensureInitialized()
+        refreshDesktopFolders()
+        navigateExplorer(ExplorerLocation.THIS_PC, pushHistory = false)
         startHostBridge()
         loadRuntimeManifest()
         refreshProfile()
@@ -135,6 +267,13 @@ class AeroDeskController(context: Context) {
     fun shutdown() {
         telemetryJob?.cancel()
         hostBridgeDaemon.stop()
+    }
+
+    fun updateViewportSize(widthDp: Float, heightDp: Float) {
+        if (widthDp > 0f && heightDp > 0f) {
+            viewportWidthDp = widthDp
+            viewportHeightDp = heightDp
+        }
     }
 
     private fun startHostBridge() {
@@ -160,14 +299,12 @@ class AeroDeskController(context: Context) {
         }
 
         scope.launch {
-            val guideRes = hostBridgeClient.call("process.fix_limits")
-            guideRes.onSuccess { json ->
+            hostBridgeClient.call("process.fix_limits").onSuccess { json ->
                 val guide = json.optJSONObject("result")?.optString("guideText").orEmpty()
                 if (guide.isNotEmpty()) {
                     _uiState.update { it.copy(phantomProcessGuide = guide) }
                 }
             }
-            refreshExplorer("")
         }
     }
 
@@ -175,15 +312,67 @@ class AeroDeskController(context: Context) {
         telemetryJob?.cancel()
         telemetryJob = scope.launch {
             while (isActive) {
-                val snapshot = runCatching {
-                    TelemetryCollector.collect(appContext)
-                }.getOrNull()
+                val snapshot = runCatching { TelemetryCollector.collect(appContext) }.getOrNull()
                 if (snapshot != null) {
-                    _uiState.update { it.copy(telemetry = snapshot) }
+                    val usedRatio = if (snapshot.totalRamMb > 0L) {
+                        ((snapshot.totalRamMb - snapshot.availableRamMb).toFloat() / snapshot.totalRamMb.toFloat())
+                            .coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    val usedBytes = workspaceFs.usedWorkspaceBytes()
+                    _uiState.update { state ->
+                        val nextHistory = (state.ramHistory + usedRatio).takeLast(24)
+                        state.copy(
+                            telemetry = snapshot,
+                            ramHistory = nextHistory,
+                            workspaceUsedBytes = usedBytes,
+                            notifications = buildNotifications(state.profile, snapshot)
+                        )
+                    }
                 }
-                delay(4_000L)
+                delay(2_500L)
             }
         }
+    }
+
+    private fun buildNotifications(
+        profile: DeviceProfile?,
+        telemetry: TelemetrySnapshot?
+    ): List<AeroNotification> {
+        val list = mutableListOf<AeroNotification>()
+        val freeMb = telemetry?.freeStorageMb ?: profile?.freeInternalStorageMb ?: Long.MAX_VALUE
+        if (freeMb in 0L until LOW_STORAGE_THRESHOLD_MB) {
+            list.add(
+                AeroNotification(
+                    id = "low-storage",
+                    title = "Low Internal Storage",
+                    detail = "Only ${"%.1f".format(freeMb / 1024f)} GB free on internal storage (< 20 GB).",
+                    severity = NotificationSeverity.WARNING
+                )
+            )
+        }
+        if (profile?.needsPhantomProcessNotice == true) {
+            list.add(
+                AeroNotification(
+                    id = "phantom-process",
+                    title = "Background Process Limit Advisory",
+                    detail = "Android ${profile.androidRelease} non-root: view Phantom Process Killer mitigation in Settings -> Privacy & security.",
+                    severity = NotificationSeverity.INFO
+                )
+            )
+        }
+        if (list.isEmpty()) {
+            list.add(
+                AeroNotification(
+                    id = "all-clear",
+                    title = "System Healthy",
+                    detail = "AeroDesk desktop shell and local Host Bridge are running normally.",
+                    severity = NotificationSeverity.INFO
+                )
+            )
+        }
+        return list
     }
 
     private fun loadRuntimeManifest() {
@@ -207,7 +396,7 @@ class AeroDeskController(context: Context) {
         _uiState.update { it.copy(isProfiling = true) }
 
         scope.launch {
-            val snapshot = privilegeManager.evaluate(forceUnrootedTestMode = forceUnrooted)
+            val snapshot = privilegeManager.recheckPrivilege(forceUnrootedTestMode = forceUnrooted)
             hostBridgeDaemon.updatePrivilegeProvider(snapshot.activeProvider)
 
             val profile = profiler.profile(
@@ -226,15 +415,23 @@ class AeroDeskController(context: Context) {
                 )
             }
 
-            _uiState.update {
-                it.copy(
+            val extSummary = workspaceFs.tryListExternalStorageSummary()
+
+            _uiState.update { state ->
+                state.copy(
                     isProfiling = false,
                     profile = profile,
                     privilegeSnapshot = snapshot,
-                    backendCards = cards
+                    backendCards = cards,
+                    externalStorageSummary = extSummary,
+                    notifications = buildNotifications(profile, state.telemetry)
                 )
             }
         }
+    }
+
+    fun recheckPrivilege() {
+        refreshProfile()
     }
 
     fun setForceUnrootedTestMode(enabled: Boolean) {
@@ -247,7 +444,8 @@ class AeroDeskController(context: Context) {
         _uiState.update { state ->
             state.copy(
                 hostBridgeShellExecEnabled = enabled,
-                hostBridgeLog = (state.hostBridgeLog + "shell.exec ${if (enabled) "ENABLED by user" else "DISABLED"}").takeLast(20)
+                hostBridgeLog = (state.hostBridgeLog + "shell.exec ${if (enabled) "ENABLED" else "DISABLED"}")
+                    .takeLast(20)
             )
         }
     }
@@ -263,6 +461,793 @@ class AeroDeskController(context: Context) {
                 state.copy(hostBridgeLog = (state.hostBridgeLog + entry).takeLast(20))
             }
         }
+    }
+
+    // Personalization updates
+    fun updatePersonalization(transform: (PersonalizationState) -> PersonalizationState) {
+        _uiState.update { state ->
+            val updated = transform(state.personalization)
+            personalizationPrefs.save(updated)
+            state.copy(personalization = updated)
+        }
+    }
+
+    fun importCustomWallpaper(uri: Uri) {
+        scope.launch(Dispatchers.IO) {
+            personalizationPrefs.importCustomWallpaper(uri).onSuccess { path ->
+                updatePersonalization {
+                    it.copy(
+                        wallpaperPreset = WallpaperPreset.CUSTOM_IMAGE,
+                        customWallpaperPath = path
+                    )
+                }
+            }
+        }
+    }
+
+    // Desktop icons & sorting
+    fun refreshDesktopFolders() {
+        val entries = workspaceFs.list("Desktop").getOrDefault(emptyList())
+        _uiState.update { state ->
+            state.copy(desktopFolders = sortEntries(entries, state.desktopSortMode))
+        }
+    }
+
+    fun setDesktopSortMode(mode: DesktopSortMode) {
+        _uiState.update { state ->
+            state.copy(
+                desktopSortMode = mode,
+                desktopFolders = sortEntries(state.desktopFolders, mode)
+            )
+        }
+    }
+
+    fun selectDesktopItem(id: String?) {
+        _uiState.update { it.copy(selectedDesktopId = id) }
+    }
+
+    fun createDesktopFolder(name: String) {
+        workspaceFs.createFolder("Desktop", name).onSuccess {
+            refreshDesktopFolders()
+            if (_uiState.value.explorerLocation == ExplorerLocation.DESKTOP) {
+                refreshExplorer()
+            }
+        }
+    }
+
+    // Flyouts, Start Menu, Task View, Lock Screen
+    fun toggleStartMenu(focusSearch: Boolean = false) {
+        _uiState.update {
+            val nextOpen = if (focusSearch && !it.startMenuOpen) true else !it.startMenuOpen
+            it.copy(
+                startMenuOpen = nextOpen,
+                startSearchFocused = focusSearch && nextOpen,
+                startPowerMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false
+            )
+        }
+    }
+
+    fun setStartSearchQuery(query: String) {
+        _uiState.update { it.copy(startSearchQuery = query) }
+    }
+
+    fun toggleStartAllApps() {
+        _uiState.update { it.copy(startShowAllApps = !it.startShowAllApps) }
+    }
+
+    fun toggleStartPowerMenu() {
+        _uiState.update { it.copy(startPowerMenuOpen = !it.startPowerMenuOpen) }
+    }
+
+    fun toggleTaskView() {
+        _uiState.update {
+            it.copy(
+                taskViewOpen = !it.taskViewOpen,
+                startMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false
+            )
+        }
+    }
+
+    fun toggleQuickSettings() {
+        _uiState.update {
+            it.copy(
+                quickSettingsOpen = !it.quickSettingsOpen,
+                startMenuOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false
+            )
+        }
+    }
+
+    fun toggleCalendarFlyout() {
+        _uiState.update {
+            it.copy(
+                calendarFlyoutOpen = !it.calendarFlyoutOpen,
+                startMenuOpen = false,
+                quickSettingsOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false
+            )
+        }
+    }
+
+    fun toggleHiddenTray() {
+        _uiState.update {
+            it.copy(
+                hiddenTrayOpen = !it.hiddenTrayOpen,
+                startMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                taskViewOpen = false
+            )
+        }
+    }
+
+    fun dismissOverlays() {
+        _uiState.update {
+            it.copy(
+                startMenuOpen = false,
+                startSearchFocused = false,
+                startPowerMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false,
+                selectedDesktopId = null
+            )
+        }
+    }
+
+    fun lockScreen() {
+        dismissOverlays()
+        _uiState.update { it.copy(isLocked = true) }
+    }
+
+    fun unlockScreen() {
+        _uiState.update { it.copy(isLocked = false) }
+    }
+
+    fun restartShell() {
+        _uiState.update {
+            it.copy(
+                windows = emptyList(),
+                startMenuOpen = false,
+                startPowerMenuOpen = false,
+                taskViewOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false
+            )
+        }
+        refreshDesktopFolders()
+        refreshProfile()
+    }
+
+    fun exitAeroDesk() {
+        onRequestExit()
+    }
+
+    // Window Management
+    fun openWindow(
+        kind: WindowKind,
+        explorerTarget: ExplorerLocation? = null,
+        explorerRelPath: String? = null,
+        settingsCategory: SettingsCategory? = null
+    ) {
+        if (kind == WindowKind.EXPLORER && explorerTarget != null) {
+            navigateExplorer(explorerTarget, explorerRelPath, pushHistory = true)
+        }
+        if (kind == WindowKind.SETTINGS && settingsCategory != null) {
+            _uiState.update { it.copy(settingsCategory = settingsCategory) }
+        }
+
+        val compactLandscape = viewportHeightDp < 520f
+        _uiState.update { state ->
+            val z = nextZIndex++
+            val existing = state.windows.firstOrNull { it.kind == kind }
+            val updatedTitle = when {
+                kind == WindowKind.EXPLORER && explorerTarget != null -> explorerTarget.label
+                else -> kind.defaultTitle
+            }
+
+            val updatedWindows = if (existing != null) {
+                state.windows.map {
+                    if (it.id == existing.id) {
+                        it.copy(title = updatedTitle, minimized = false, zIndex = z)
+                    } else {
+                        it
+                    }
+                }
+            } else {
+                val offset = (state.windows.size % 4) * 22f
+                val defaultW = (viewportWidthDp * 0.72f).coerceIn(320f, 680f)
+                val defaultH = (viewportHeightDp * 0.80f).coerceIn(240f, 480f)
+                val created = DesktopWindow(
+                    id = "win-${kind.name.lowercase()}",
+                    kind = kind,
+                    title = updatedTitle,
+                    xDp = 20f + offset,
+                    yDp = 16f + offset,
+                    widthDp = defaultW,
+                    heightDp = defaultH,
+                    maximized = compactLandscape,
+                    snapLayout = if (compactLandscape) SnapLayout.FULL else SnapLayout.NONE,
+                    zIndex = z
+                )
+                state.windows + created
+            }
+
+            val recEntry = RecommendedItem(
+                title = updatedTitle,
+                subtitle = if (kind == WindowKind.EXPLORER) "File Explorer" else "AeroDesk App",
+                windowKind = kind,
+                explorerLocation = explorerTarget
+            )
+            val updatedRecommended = (listOf(recEntry) + state.recommendedItems
+                .filterNot { it.title == recEntry.title }).take(5)
+
+            state.copy(
+                windows = updatedWindows,
+                recommendedItems = updatedRecommended,
+                startMenuOpen = false,
+                startPowerMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false,
+                allMinimizedBeforeShowDesktop = false
+            )
+        }
+    }
+
+    fun openWorkspaceFolderInExplorer(relPath: String) {
+        val loc = when {
+            relPath == "Desktop" || relPath.startsWith("Desktop/") -> ExplorerLocation.DESKTOP
+            relPath == "Downloads" || relPath.startsWith("Downloads/") -> ExplorerLocation.DOWNLOADS
+            relPath == "Documents" || relPath.startsWith("Documents/") -> ExplorerLocation.DOCUMENTS
+            relPath == "Pictures" || relPath.startsWith("Pictures/") -> ExplorerLocation.PICTURES
+            relPath == "RecycleBin" || relPath.startsWith("RecycleBin/") -> ExplorerLocation.RECYCLE_BIN
+            else -> ExplorerLocation.DESKTOP
+        }
+        openWindow(WindowKind.EXPLORER, explorerTarget = loc, explorerRelPath = relPath)
+    }
+
+    fun focusOrToggleWindowFromTaskbar(kind: WindowKind) {
+        val existing = _uiState.value.windows.firstOrNull { it.kind == kind }
+        if (existing == null) {
+            openWindow(kind)
+            return
+        }
+        val topVisible = _uiState.value.windows
+            .filterNot { it.minimized }
+            .maxByOrNull { it.zIndex }
+        if (!existing.minimized && topVisible?.id == existing.id) {
+            toggleMinimize(existing.id)
+        } else {
+            focusWindow(existing.id)
+        }
+    }
+
+    fun focusWindow(id: String) {
+        val z = nextZIndex++
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.map {
+                    if (it.id == id) it.copy(minimized = false, zIndex = z) else it
+                },
+                startMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false
+            )
+        }
+    }
+
+    fun closeWindow(id: String) {
+        _uiState.update { state ->
+            state.copy(windows = state.windows.filterNot { it.id == id })
+        }
+    }
+
+    fun closeAllWindows() {
+        _uiState.update { it.copy(windows = emptyList(), taskViewOpen = false) }
+    }
+
+    fun toggleMinimize(id: String) {
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.map {
+                    if (it.id == id) it.copy(minimized = !it.minimized) else it
+                }
+            )
+        }
+    }
+
+    fun toggleMaximize(id: String) {
+        val z = nextZIndex++
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.map {
+                    if (it.id == id) {
+                        val nextMax = !it.maximized
+                        it.copy(
+                            maximized = nextMax,
+                            snapLayout = if (nextMax) SnapLayout.FULL else SnapLayout.NONE,
+                            minimized = false,
+                            zIndex = z
+                        )
+                    } else {
+                        it
+                    }
+                }
+            )
+        }
+    }
+
+    fun snapWindow(id: String, layout: SnapLayout, workW: Float, workH: Float) {
+        val z = nextZIndex++
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.map { win ->
+                    if (win.id != id) return@map win
+                    when (layout) {
+                        SnapLayout.FULL -> win.copy(
+                            maximized = true,
+                            snapLayout = SnapLayout.FULL,
+                            minimized = false,
+                            zIndex = z
+                        )
+                        SnapLayout.LEFT_HALF -> win.copy(
+                            maximized = false,
+                            snapLayout = SnapLayout.LEFT_HALF,
+                            xDp = 0f,
+                            yDp = 0f,
+                            widthDp = (workW / 2f).coerceAtLeast(260f),
+                            heightDp = workH.coerceAtLeast(200f),
+                            minimized = false,
+                            zIndex = z
+                        )
+                        SnapLayout.RIGHT_HALF -> {
+                            val w = (workW / 2f).coerceAtLeast(260f)
+                            win.copy(
+                                maximized = false,
+                                snapLayout = SnapLayout.RIGHT_HALF,
+                                xDp = (workW - w).coerceAtLeast(0f),
+                                yDp = 0f,
+                                widthDp = w,
+                                heightDp = workH.coerceAtLeast(200f),
+                                minimized = false,
+                                zIndex = z
+                            )
+                        }
+                        SnapLayout.TOP_LEFT -> win.copy(
+                            maximized = false,
+                            snapLayout = SnapLayout.TOP_LEFT,
+                            xDp = 0f,
+                            yDp = 0f,
+                            widthDp = (workW / 2f).coerceAtLeast(260f),
+                            heightDp = (workH / 2f).coerceAtLeast(180f),
+                            minimized = false,
+                            zIndex = z
+                        )
+                        SnapLayout.BOTTOM_RIGHT -> {
+                            val w = (workW / 2f).coerceAtLeast(260f)
+                            val h = (workH / 2f).coerceAtLeast(180f)
+                            win.copy(
+                                maximized = false,
+                                snapLayout = SnapLayout.BOTTOM_RIGHT,
+                                xDp = (workW - w).coerceAtLeast(0f),
+                                yDp = (workH - h).coerceAtLeast(0f),
+                                widthDp = w,
+                                heightDp = h,
+                                minimized = false,
+                                zIndex = z
+                            )
+                        }
+                        SnapLayout.NONE -> win.copy(
+                            maximized = false,
+                            snapLayout = SnapLayout.NONE,
+                            minimized = false,
+                            zIndex = z
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun moveWindow(id: String, deltaXDp: Float, deltaYDp: Float, workW: Float, workH: Float) {
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.map { win ->
+                    if (win.id == id && !win.maximized) {
+                        val maxX = (workW - 120f).coerceAtLeast(0f)
+                        val maxY = (workH - 48f).coerceAtLeast(0f)
+                        win.copy(
+                            xDp = (win.xDp + deltaXDp).coerceIn(0f, maxX),
+                            yDp = (win.yDp + deltaYDp).coerceIn(0f, maxY),
+                            snapLayout = SnapLayout.NONE
+                        )
+                    } else {
+                        win
+                    }
+                }
+            )
+        }
+    }
+
+    fun resizeWindow(id: String, deltaWDp: Float, deltaHDp: Float, workW: Float, workH: Float) {
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.map { win ->
+                    if (win.id == id && !win.maximized) {
+                        val maxW = (workW - win.xDp).coerceAtLeast(260f)
+                        val maxH = (workH - win.yDp).coerceAtLeast(190f)
+                        win.copy(
+                            widthDp = (win.widthDp + deltaWDp).coerceIn(260f, maxW),
+                            heightDp = (win.heightDp + deltaHDp).coerceIn(190f, maxH),
+                            snapLayout = SnapLayout.NONE
+                        )
+                    } else {
+                        win
+                    }
+                }
+            )
+        }
+    }
+
+    fun toggleShowDesktop() {
+        _uiState.update { state ->
+            val anyVisible = state.windows.any { !it.minimized }
+            if (anyVisible) {
+                state.copy(
+                    windows = state.windows.map { it.copy(minimized = true) },
+                    allMinimizedBeforeShowDesktop = true,
+                    startMenuOpen = false,
+                    quickSettingsOpen = false,
+                    calendarFlyoutOpen = false,
+                    hiddenTrayOpen = false,
+                    taskViewOpen = false
+                )
+            } else {
+                state.copy(
+                    windows = state.windows.map { it.copy(minimized = false) },
+                    allMinimizedBeforeShowDesktop = false
+                )
+            }
+        }
+    }
+
+    fun resetWindowLayout() {
+        val compact = viewportHeightDp < 520f
+        _uiState.update { state ->
+            state.copy(
+                windows = state.windows.mapIndexed { idx, win ->
+                    val offset = (idx % 4) * 24f
+                    win.copy(
+                        xDp = 20f + offset,
+                        yDp = 16f + offset,
+                        widthDp = (viewportWidthDp * 0.72f).coerceIn(320f, 680f),
+                        heightDp = (viewportHeightDp * 0.80f).coerceIn(240f, 480f),
+                        maximized = compact,
+                        snapLayout = if (compact) SnapLayout.FULL else SnapLayout.NONE,
+                        minimized = false
+                    )
+                }
+            )
+        }
+    }
+
+    // File Explorer operations
+    fun navigateExplorer(
+        location: ExplorerLocation,
+        explicitRelPath: String? = null,
+        pushHistory: Boolean = true
+    ) {
+        val prevState = _uiState.value
+        val targetRel = explicitRelPath ?: location.relPath ?: prevState.explorerRelPath
+        val entries = when (location) {
+            ExplorerLocation.DESKTOP,
+            ExplorerLocation.DOWNLOADS,
+            ExplorerLocation.DOCUMENTS,
+            ExplorerLocation.PICTURES,
+            ExplorerLocation.RECYCLE_BIN -> workspaceFs.list(targetRel).getOrDefault(emptyList())
+            ExplorerLocation.Z_DRIVE -> listHostBridgeZDrive()
+            else -> emptyList()
+        }
+
+        _uiState.update { state ->
+            val back = if (pushHistory &&
+                (state.explorerLocation != location || state.explorerRelPath != targetRel)
+            ) {
+                (state.explorerBackStack + (state.explorerLocation to state.explorerRelPath)).takeLast(20)
+            } else {
+                state.explorerBackStack
+            }
+            val updatedWinTitle = state.windows.map { win ->
+                if (win.kind == WindowKind.EXPLORER) win.copy(title = location.label) else win
+            }
+            state.copy(
+                windows = updatedWinTitle,
+                explorerLocation = location,
+                explorerRelPath = targetRel,
+                explorerEntries = sortEntries(entries, state.explorerSortMode),
+                explorerBackStack = back,
+                explorerForwardStack = if (pushHistory) emptyList() else state.explorerForwardStack,
+                explorerSelectedRelPath = null,
+                explorerStatusMessage = null
+            )
+        }
+    }
+
+    private fun listHostBridgeZDrive(): List<WorkspaceEntry> {
+        val root = appContext.filesDir
+        return root.listFiles()?.map { f ->
+            WorkspaceEntry(
+                name = f.name,
+                relativePath = f.name,
+                isDirectory = f.isDirectory,
+                sizeBytes = if (f.isFile) f.length() else 0L,
+                lastModifiedMs = f.lastModified()
+            )
+        }.orEmpty()
+    }
+
+    fun explorerBack() {
+        val state = _uiState.value
+        val prev = state.explorerBackStack.lastOrNull() ?: return
+        val newBack = state.explorerBackStack.dropLast(1)
+        val newForward = state.explorerForwardStack + (state.explorerLocation to state.explorerRelPath)
+        _uiState.update { it.copy(explorerBackStack = newBack, explorerForwardStack = newForward) }
+        navigateExplorer(prev.first, prev.second, pushHistory = false)
+    }
+
+    fun explorerForward() {
+        val state = _uiState.value
+        val next = state.explorerForwardStack.lastOrNull() ?: return
+        val newForward = state.explorerForwardStack.dropLast(1)
+        val newBack = state.explorerBackStack + (state.explorerLocation to state.explorerRelPath)
+        _uiState.update { it.copy(explorerBackStack = newBack, explorerForwardStack = newForward) }
+        navigateExplorer(next.first, next.second, pushHistory = false)
+    }
+
+    fun explorerUp() {
+        val state = _uiState.value
+        if (state.explorerLocation == ExplorerLocation.SAF_TREE) {
+            val uri = state.safTreeUri ?: return
+            if (state.safDocStack.size > 1) {
+                val nextStack = state.safDocStack.dropLast(1)
+                val parentId = nextStack.last()
+                val safList = workspaceFs.listSafTree(uri, parentId).getOrDefault(emptyList())
+                _uiState.update {
+                    it.copy(safDocStack = nextStack, safCurrentDocId = parentId, safEntries = safList)
+                }
+            } else {
+                navigateExplorer(ExplorerLocation.THIS_PC)
+            }
+            return
+        }
+
+        val currentRel = state.explorerRelPath.trim('/')
+        if (currentRel.contains('/')) {
+            val parent = currentRel.substringBeforeLast('/')
+            navigateExplorer(state.explorerLocation, parent)
+        } else {
+            navigateExplorer(ExplorerLocation.THIS_PC)
+        }
+    }
+
+    fun refreshExplorer() {
+        val state = _uiState.value
+        if (state.explorerLocation == ExplorerLocation.SAF_TREE && state.safTreeUri != null) {
+            val list = workspaceFs.listSafTree(state.safTreeUri, state.safCurrentDocId)
+                .getOrDefault(emptyList())
+            _uiState.update { it.copy(safEntries = list) }
+        } else {
+            navigateExplorer(state.explorerLocation, state.explorerRelPath, pushHistory = false)
+        }
+        refreshDesktopFolders()
+    }
+
+    fun openSafPhoneFolder(treeUri: Uri) {
+        val label = treeUri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "Phone Folder" }
+            ?: "Phone Folder"
+        val entries = workspaceFs.listSafTree(treeUri, null).getOrElse { err ->
+            _uiState.update {
+                it.copy(explorerStatusMessage = "Cannot open folder: ${err.message}")
+            }
+            return
+        }
+        val rootDocId = runCatching {
+            android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+        }.getOrNull()
+        _uiState.update {
+            it.copy(
+                safTreeUri = treeUri,
+                safTreeLabel = label,
+                safCurrentDocId = rootDocId,
+                safDocStack = listOfNotNull(rootDocId),
+                safEntries = entries,
+                explorerStatusMessage = null
+            )
+        }
+        openWindow(WindowKind.EXPLORER, explorerTarget = ExplorerLocation.SAF_TREE)
+    }
+
+    fun openSafSubfolder(docId: String) {
+        val uri = _uiState.value.safTreeUri ?: return
+        val entries = workspaceFs.listSafTree(uri, docId).getOrDefault(emptyList())
+        _uiState.update {
+            it.copy(
+                safCurrentDocId = docId,
+                safDocStack = it.safDocStack + docId,
+                safEntries = entries
+            )
+        }
+    }
+
+    fun setExplorerViewMode(mode: ExplorerViewMode) {
+        _uiState.update { it.copy(explorerViewMode = mode) }
+    }
+
+    fun setExplorerSortMode(mode: DesktopSortMode) {
+        _uiState.update { state ->
+            state.copy(
+                explorerSortMode = mode,
+                explorerEntries = sortEntries(state.explorerEntries, mode)
+            )
+        }
+    }
+
+    fun setExplorerSearchQuery(query: String) {
+        _uiState.update { it.copy(explorerSearchQuery = query) }
+    }
+
+    fun selectExplorerEntry(relPath: String?) {
+        _uiState.update { it.copy(explorerSelectedRelPath = relPath) }
+    }
+
+    fun openExplorerEntry(entry: WorkspaceEntry) {
+        if (entry.isDirectory) {
+            navigateExplorer(_uiState.value.explorerLocation, entry.relativePath)
+        } else if (_uiState.value.explorerLocation != ExplorerLocation.Z_DRIVE) {
+            val content = workspaceFs.readText(entry.relativePath)
+                .getOrElse { "Binary or unreadable file (${entry.sizeBytes} bytes)." }
+            _uiState.update {
+                it.copy(
+                    explorerPreviewFileTitle = entry.name,
+                    explorerPreviewFileContent = content
+                )
+            }
+        }
+    }
+
+    fun closeExplorerFilePreview() {
+        _uiState.update {
+            it.copy(explorerPreviewFileTitle = null, explorerPreviewFileContent = null)
+        }
+    }
+
+    fun createExplorerFolder(name: String) {
+        val state = _uiState.value
+        val parentRel = state.explorerLocation.relPath?.let {
+            if (state.explorerRelPath.startsWith(it)) state.explorerRelPath else it
+        } ?: return
+        workspaceFs.createFolder(parentRel, name)
+            .onSuccess {
+                refreshExplorer()
+            }
+            .onFailure { err ->
+                _uiState.update { it.copy(explorerStatusMessage = err.message) }
+            }
+    }
+
+    fun renameSelectedExplorerEntry(newName: String) {
+        val sel = _uiState.value.explorerSelectedRelPath ?: return
+        workspaceFs.rename(sel, newName)
+            .onSuccess {
+                refreshExplorer()
+            }
+            .onFailure { err ->
+                _uiState.update { it.copy(explorerStatusMessage = err.message) }
+            }
+    }
+
+    fun copyOrCutSelected(isCut: Boolean) {
+        val sel = _uiState.value.explorerSelectedRelPath ?: return
+        val name = sel.substringAfterLast('/')
+        _uiState.update {
+            it.copy(
+                explorerClipboard = ClipboardItem(sel, name, isCut),
+                explorerStatusMessage = "${if (isCut) "Cut" else "Copied"} '$name'"
+            )
+        }
+    }
+
+    fun pasteIntoCurrentFolder() {
+        val state = _uiState.value
+        val clip = state.explorerClipboard ?: return
+        val destRel = state.explorerLocation.relPath?.let {
+            if (state.explorerRelPath.startsWith(it)) state.explorerRelPath else it
+        } ?: return
+        workspaceFs.copyOrMove(clip.relativePath, destRel, move = clip.isCut)
+            .onSuccess {
+                _uiState.update {
+                    it.copy(
+                        explorerClipboard = if (clip.isCut) null else clip,
+                        explorerStatusMessage = "Pasted '${clip.name}'"
+                    )
+                }
+                refreshExplorer()
+            }
+            .onFailure { err ->
+                _uiState.update { it.copy(explorerStatusMessage = err.message) }
+            }
+    }
+
+    fun deleteSelectedExplorerEntry() {
+        val sel = _uiState.value.explorerSelectedRelPath ?: return
+        workspaceFs.softDelete(sel)
+            .onSuccess {
+                refreshExplorer()
+            }
+            .onFailure { err ->
+                _uiState.update { it.copy(explorerStatusMessage = err.message) }
+            }
+    }
+
+    fun restoreSelectedFromRecycleBin() {
+        val sel = _uiState.value.explorerSelectedRelPath ?: return
+        val itemName = sel.substringAfterLast('/')
+        workspaceFs.restoreFromRecycleBin(itemName)
+            .onSuccess {
+                refreshExplorer()
+            }
+            .onFailure { err ->
+                _uiState.update { it.copy(explorerStatusMessage = err.message) }
+            }
+    }
+
+    fun restoreAllRecycleBin() {
+        workspaceFs.restoreAllFromRecycleBin()
+            .onSuccess { count ->
+                _uiState.update { it.copy(explorerStatusMessage = "Restored $count item(s)") }
+                refreshExplorer()
+            }
+    }
+
+    fun emptyRecycleBin() {
+        workspaceFs.emptyRecycleBin()
+            .onSuccess {
+                _uiState.update { it.copy(explorerStatusMessage = "Recycle Bin emptied") }
+                refreshExplorer()
+            }
+    }
+
+    fun setExplorerPropertiesOpen(open: Boolean) {
+        _uiState.update { it.copy(explorerPropertiesOpen = open) }
+    }
+
+    // Settings & Task Manager
+    fun setSettingsCategory(category: SettingsCategory) {
+        _uiState.update { it.copy(settingsCategory = category) }
+    }
+
+    fun setSettingsSearchQuery(query: String) {
+        _uiState.update { it.copy(settingsSearchQuery = query) }
+    }
+
+    fun setTaskManagerTab(tab: TaskManagerTab) {
+        _uiState.update { it.copy(taskManagerTab = tab) }
     }
 
     fun prepareBackend(backendId: String) {
@@ -284,8 +1269,7 @@ class AeroDeskController(context: Context) {
         scope.launch {
             val updated = _uiState.value.backendCards.map { card ->
                 if (card.backend.id == backendId) {
-                    val launchResult = card.backend.launch(profile)
-                    card.copy(lastLaunchMessage = launchResult.message)
+                    card.copy(lastLaunchMessage = card.backend.launch(profile).message)
                 } else {
                     card
                 }
@@ -294,181 +1278,218 @@ class AeroDeskController(context: Context) {
         }
     }
 
-    fun refreshExplorer(relativePath: String) {
-        scope.launch {
-            val response = hostBridgeClient.call(
-                method = "storage.list",
-                params = JSONObject().put("path", relativePath)
+    // Terminal built-in shell
+    fun executeTerminalCommand(rawInput: String) {
+        val cmdLine = rawInput.trim()
+        if (cmdLine.isEmpty()) return
+
+        val state = _uiState.value
+        val promptPrefix = "C:\\${state.terminalCwdRel.replace('/', '\\')}> $cmdLine"
+
+        val parts = cmdLine.split(Regex("\\s+"))
+        val cmd = parts.first().lowercase()
+        val args = parts.drop(1)
+
+        if (cmd == "clear" || cmd == "cls") {
+            _uiState.update {
+                it.copy(
+                    terminalLines = emptyList(),
+                    terminalCommandHistory = (it.terminalCommandHistory + cmdLine).takeLast(30)
+                )
+            }
+            return
+        }
+
+        val outputLines: List<String> = when (cmd) {
+            "help" -> listOf(
+                "Built-in commands:",
+                "  help       Show this command list",
+                "  sysinfo    Hardware, GPU, RAM, storage & backend summary",
+                "  pwd / ls   Current workspace path / list directory",
+                "  cd <dir>   Change workspace directory (Desktop, Documents, ..)",
+                "  mkdir <d>  Create folder in current workspace directory",
+                "  cat <f>    Print text file contents",
+                "  rm <name>  Move workspace item to Recycle Bin",
+                "  ps         List active AeroDesk windows & Host Bridge",
+                "  rootcheck  Run non-crashing root / privilege diagnostic",
+                "  fixlimits  Show Android 12+ Phantom Process Killer commands",
+                "  packs      List Milestone 2 runtime pack manifests",
+                "  whoami     Active user & privilege mode",
+                "  date       Current system date & time",
+                "  clear      Clear console output"
             )
-            response.onSuccess { json ->
-                val errObj = json.optJSONObject("error")
-                if (errObj != null) {
-                    _uiState.update {
-                        it.copy(explorerError = errObj.optString("message", "Storage error"))
-                    }
-                    return@onSuccess
-                }
-                val resultObj = json.optJSONObject("result")
-                val arr = resultObj?.optJSONArray("entries")
-                val parsed = buildList {
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val item = arr.optJSONObject(i) ?: continue
-                            add(
-                                ExplorerEntry(
-                                    name = item.optString("name"),
-                                    isDirectory = item.optBoolean("isDirectory"),
-                                    sizeBytes = item.optLong("sizeBytes", 0L)
-                                )
-                            )
-                        }
+            "pwd" -> listOf("C:\\${state.terminalCwdRel.replace('/', '\\')}")
+            "ls", "dir" -> {
+                val entries = workspaceFs.list(state.terminalCwdRel).getOrDefault(emptyList())
+                if (entries.isEmpty()) {
+                    listOf("(empty directory)")
+                } else {
+                    entries.map { e ->
+                        val kind = if (e.isDirectory) "<DIR>" else "${e.sizeBytes} B"
+                        "${kind.padEnd(10)} ${e.name}"
                     }
                 }
-                _uiState.update {
-                    it.copy(
-                        explorerCurrentRelativePath = relativePath,
-                        explorerEntries = parsed,
-                        explorerError = null
+            }
+            "cd" -> {
+                val target = args.firstOrNull().orEmpty()
+                val nextRel = when {
+                    target.isEmpty() || target == "\\" || target == "/" -> ""
+                    target == ".." -> state.terminalCwdRel.substringBeforeLast('/', "")
+                    state.terminalCwdRel.isEmpty() -> target
+                    else -> "${state.terminalCwdRel}/$target"
+                }
+                val resolved = workspaceFs.resolveSafe(nextRel)
+                if (resolved != null && resolved.isDirectory) {
+                    _uiState.update { it.copy(terminalCwdRel = nextRel.trim('/')) }
+                    listOf("C:\\${nextRel.trim('/').replace('/', '\\')}")
+                } else {
+                    listOf("cd: directory not found: $target")
+                }
+            }
+            "mkdir" -> {
+                val name = args.joinToString(" ")
+                if (name.isBlank()) {
+                    listOf("Usage: mkdir <folder_name>")
+                } else {
+                    workspaceFs.createFolder(state.terminalCwdRel, name).fold(
+                        onSuccess = {
+                            refreshExplorer()
+                            listOf("Created folder '${it.name}'")
+                        },
+                        onFailure = { listOf("mkdir error: ${it.message}") }
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(explorerError = err.message ?: "Host Bridge unavailable")
+            }
+            "cat", "type" -> {
+                val name = args.joinToString(" ")
+                if (name.isBlank()) {
+                    listOf("Usage: cat <filename>")
+                } else {
+                    val path = if (state.terminalCwdRel.isEmpty()) name else "${state.terminalCwdRel}/$name"
+                    workspaceFs.readText(path).fold(
+                        onSuccess = { it.lines() },
+                        onFailure = { listOf("cat error: ${it.message}") }
+                    )
+                }
+            }
+            "rm", "del" -> {
+                val name = args.joinToString(" ")
+                if (name.isBlank()) {
+                    listOf("Usage: rm <name>")
+                } else {
+                    val path = if (state.terminalCwdRel.isEmpty()) name else "${state.terminalCwdRel}/$name"
+                    workspaceFs.softDelete(path).fold(
+                        onSuccess = {
+                            refreshExplorer()
+                            listOf("Moved '$name' to Recycle Bin.")
+                        },
+                        onFailure = { listOf("rm error: ${it.message}") }
+                    )
+                }
+            }
+            "date" -> listOf(SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date()))
+            "whoami" -> listOf(
+                "aerodesk\\always-possible (mode=${state.profile?.privilegeMode?.name ?: "STANDARD"})"
+            )
+            "ps" -> buildList {
+                add("HostBridgeDaemon   running=${state.hostBridgeRunning}  shell.exec=${state.hostBridgeShellExecEnabled}")
+                state.windows.forEach { w ->
+                    add("Window[${w.id}]  ${w.title}  minimized=${w.minimized}  maximized=${w.maximized}")
+                }
+            }
+            "sysinfo" -> {
+                val p = state.profile
+                if (p == null) {
+                    listOf("Hardware profile still initializing...")
+                } else {
+                    listOf(
+                        "Device:      ${p.manufacturer} ${p.deviceModel}",
+                        "Android:     ${p.androidRelease} (SDK ${p.androidSdkInt})",
+                        "Memory:      ${p.availableRamMb} / ${p.totalRamMb} MB free (cap ${p.ramCapMb} MB / ${p.ramCapPercent}%)",
+                        "Storage:     ${p.freeInternalStorageMb} / ${p.totalInternalStorageMb} MB free",
+                        "GPU:         ${p.gpuRenderer} (${p.gpuFamily.name})",
+                        "Driver Pack: ${p.driverPackId}",
+                        "Privilege:   ${p.privilegeMode.name}",
+                        "Backend:     ${p.recommendedBackend.name}",
+                        "/dev/kvm:    ${p.hasDevKvm} | AVF Feature: ${p.hasAvfSystemFeature}"
+                    )
+                }
+            }
+            "rootcheck" -> {
+                recheckPrivilege()
+                listOf(
+                    "Privilege check triggered.",
+                    "Current detail: ${state.privilegeSnapshot?.statusDetail ?: "evaluating..."}"
+                )
+            }
+            "fixlimits" -> state.phantomProcessGuide.ifEmpty {
+                "adb shell \"/system/bin/device_config put activity_manager max_phantom_processes 2147483647\""
+            }.lines()
+            "packs" -> {
+                val packs = state.packManifest?.packs.orEmpty()
+                if (packs.isEmpty()) {
+                    listOf("No runtime packs loaded.")
+                } else {
+                    packs.map { "${it.id} (${it.approxSizeMb} MB, sha256=${it.sha256})" }
+                }
+            }
+            else -> {
+                if (!state.hostBridgeShellExecEnabled) {
+                    listOf(
+                        "'$cmd' is not a built-in AeroDesk Terminal command.",
+                        "Host Bridge shell.exec is currently DISABLED (enable in Settings -> Privacy & security to allow host shell commands)."
+                    )
+                } else {
+                    scope.launch {
+                        val res = hostBridgeClient.call("shell.exec", JSONObject().put("command", cmdLine))
+                        val lines = res.fold(
+                            onSuccess = { json ->
+                                val err = json.optJSONObject("error")
+                                if (err != null) {
+                                    listOf("RPC error: ${err.optString("message")}")
+                                } else {
+                                    val r = json.optJSONObject("result")
+                                    val out = r?.optString("stdout").orEmpty()
+                                    val errOut = r?.optString("stderr").orEmpty()
+                                    (out.lines() + errOut.lines()).filter { it.isNotBlank() }
+                                        .ifEmpty { listOf("(exit ${r?.optInt("exitCode")})") }
+                                }
+                            },
+                            onFailure = { listOf("Host Bridge call failed: ${it.message}") }
+                        )
+                        _uiState.update { s ->
+                            s.copy(terminalLines = (s.terminalLines + lines + "").takeLast(250))
+                        }
+                    }
+                    listOf("[executing via Host Bridge shell.exec...]")
                 }
             }
         }
-    }
 
-    fun openWindow(kind: WindowKind) {
-        _uiState.update { state ->
-            val existing = state.windows.firstOrNull { it.kind == kind }
-            val z = nextZIndex++
-            if (existing != null) {
-                state.copy(
-                    windows = state.windows.map {
-                        if (it.id == existing.id) it.copy(minimized = false, zIndex = z) else it
-                    },
-                    startMenuOpen = false,
-                    trayExpanded = false
-                )
-            } else {
-                val offset = (state.windows.size % 4) * 24f
-                val created = DesktopWindow(
-                    id = "win-${kind.name.lowercase()}",
-                    kind = kind,
-                    title = kind.defaultTitle,
-                    xDp = 16f + offset,
-                    yDp = 16f + offset,
-                    widthDp = 350f,
-                    heightDp = 460f,
-                    zIndex = z
-                )
-                state.copy(
-                    windows = state.windows + created,
-                    startMenuOpen = false,
-                    trayExpanded = false
-                )
-            }
-        }
-    }
-
-    fun focusWindow(id: String) {
-        val z = nextZIndex++
-        _uiState.update { state ->
-            state.copy(
-                windows = state.windows.map {
-                    if (it.id == id) it.copy(minimized = false, zIndex = z) else it
-                },
-                startMenuOpen = false,
-                trayExpanded = false
+        _uiState.update { s ->
+            s.copy(
+                terminalLines = (s.terminalLines + promptPrefix + outputLines + "").takeLast(250),
+                terminalCommandHistory = (s.terminalCommandHistory + cmdLine).takeLast(30)
             )
         }
     }
 
-    fun closeWindow(id: String) {
-        _uiState.update { state ->
-            state.copy(windows = state.windows.filterNot { it.id == id })
-        }
-    }
+    fun formatBytes(bytes: Long): String = Formatter.formatShortFileSize(appContext, bytes)
 
-    fun toggleMinimize(id: String) {
-        _uiState.update { state ->
-            state.copy(
-                windows = state.windows.map {
-                    if (it.id == id) it.copy(minimized = !it.minimized) else it
-                }
+    private fun sortEntries(entries: List<WorkspaceEntry>, mode: DesktopSortMode): List<WorkspaceEntry> {
+        return when (mode) {
+            DesktopSortMode.NAME -> entries.sortedWith(
+                compareByDescending<WorkspaceEntry> { it.isDirectory }.thenBy { it.name.lowercase() }
+            )
+            DesktopSortMode.TYPE -> entries.sortedWith(
+                compareByDescending<WorkspaceEntry> { it.isDirectory }
+                    .thenBy { it.name.substringAfterLast('.', "").lowercase() }
+                    .thenBy { it.name.lowercase() }
             )
         }
     }
 
-    fun toggleMaximize(id: String) {
-        val z = nextZIndex++
-        _uiState.update { state ->
-            state.copy(
-                windows = state.windows.map {
-                    if (it.id == id) {
-                        it.copy(maximized = !it.maximized, minimized = false, zIndex = z)
-                    } else {
-                        it
-                    }
-                }
-            )
-        }
-    }
-
-    fun moveWindow(id: String, deltaXDp: Float, deltaYDp: Float, maxWidthDp: Float, maxHeightDp: Float) {
-        _uiState.update { state ->
-            state.copy(
-                windows = state.windows.map { win ->
-                    if (win.id == id && !win.maximized) {
-                        val maxX = (maxWidthDp - 120f).coerceAtLeast(0f)
-                        val maxY = (maxHeightDp - 80f).coerceAtLeast(0f)
-                        win.copy(
-                            xDp = (win.xDp + deltaXDp).coerceIn(0f, maxX),
-                            yDp = (win.yDp + deltaYDp).coerceIn(0f, maxY)
-                        )
-                    } else {
-                        win
-                    }
-                }
-            )
-        }
-    }
-
-    fun resizeWindow(id: String, deltaWDp: Float, deltaHDp: Float, maxWidthDp: Float, maxHeightDp: Float) {
-        _uiState.update { state ->
-            state.copy(
-                windows = state.windows.map { win ->
-                    if (win.id == id && !win.maximized) {
-                        val maxW = (maxWidthDp - win.xDp).coerceAtLeast(260f)
-                        val maxH = (maxHeightDp - win.yDp).coerceAtLeast(220f)
-                        win.copy(
-                            widthDp = (win.widthDp + deltaWDp).coerceIn(260f, maxW),
-                            heightDp = (win.heightDp + deltaHDp).coerceIn(220f, maxH)
-                        )
-                    } else {
-                        win
-                    }
-                }
-            )
-        }
-    }
-
-    fun toggleStartMenu() {
-        _uiState.update {
-            it.copy(startMenuOpen = !it.startMenuOpen, trayExpanded = false)
-        }
-    }
-
-    fun toggleTrayExpanded() {
-        _uiState.update {
-            it.copy(trayExpanded = !it.trayExpanded, startMenuOpen = false)
-        }
-    }
-
-    fun dismissOverlays() {
-        _uiState.update {
-            it.copy(startMenuOpen = false, trayExpanded = false)
-        }
+    companion object {
+        private const val LOW_STORAGE_THRESHOLD_MB = 20_480L // 20 GB
     }
 }

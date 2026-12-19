@@ -9,7 +9,8 @@ data class PrivilegeSnapshot(
     val shizukuStatus: PrivilegeStatus,
     val standardStatus: PrivilegeStatus,
     val activeProvider: PrivilegeProvider,
-    val forcedUnrootedTestMode: Boolean
+    val forcedUnrootedTestMode: Boolean,
+    val statusDetail: String
 )
 
 /**
@@ -45,12 +46,23 @@ class PrivilegeManager(
             else -> standardProvider
         }
 
+        val statusDetail = when (activeProvider.kind) {
+            PrivilegeKind.ROOT_SU -> rootStatus.detail
+            PrivilegeKind.SHIZUKU -> "${shizukuStatus.detail} (Root: ${rootStatus.detail})"
+            PrivilegeKind.STANDARD -> "Standard Sandbox (Root: ${rootStatus.detail}; Shizuku: ${shizukuStatus.detail})"
+        }
+
         return PrivilegeSnapshot(
             rootStatus = rootStatus,
             shizukuStatus = shizukuStatus,
             standardStatus = standardStatus,
             activeProvider = activeProvider,
-            forcedUnrootedTestMode = forceUnrootedTestMode
+            forcedUnrootedTestMode = forceUnrootedTestMode,
+            statusDetail = statusDetail
         )
+    }
+
+    suspend fun recheckPrivilege(forceUnrootedTestMode: Boolean = false): PrivilegeSnapshot {
+        return evaluate(forceUnrootedTestMode = forceUnrootedTestMode)
     }
 }

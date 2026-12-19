@@ -7,10 +7,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,40 +20,52 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.alwayspossible.aerodesk.manifests.PackManifest
-import com.alwayspossible.aerodesk.state.BackendCardState
+import com.alwayspossible.aerodesk.state.AeroDeskController
+import com.alwayspossible.aerodesk.state.AeroDeskUiState
 import com.alwayspossible.aerodesk.ui.components.GlassCard
 import com.alwayspossible.aerodesk.ui.components.KeyValueRow
 import com.alwayspossible.aerodesk.ui.components.StatusPill
-import com.alwayspossible.aerodesk.ui.theme.AeroColors
+import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
 
 @Composable
-fun BackendsAndPacksScreen(
-    backendCards: List<BackendCardState>,
-    packManifest: PackManifest?,
-    manifestError: String?,
-    onPrepareBackend: (String) -> Unit,
-    onLaunchBackendStub: (String) -> Unit
+fun AppsAndRuntimesScreen(
+    state: AeroDeskUiState,
+    controller: AeroDeskController
 ) {
+    val palette = LocalAeroPalette.current
+    val p = state.profile
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = "Runtime Backends (Milestone 1 Stubs)",
-            color = AeroColors.TextPrimary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = "No Wine/DXVK/QEMU binaries are bundled in Milestone 1. Remote Windows (RDP/Moonlight) is deferred to v2.",
-            color = AeroColors.TextSecondary,
-            fontSize = 11.sp
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "Apps & Runtime Environments",
+                    color = palette.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Milestone 1 runtime slots (binaries download in Milestone 2; Remote Windows RDP deferred to v2)",
+                    color = palette.textSecondary,
+                    fontSize = 11.sp
+                )
+            }
+            if (p != null) {
+                StatusPill(text = "${p.gpuFamily.name} · ${p.driverPackId.substringAfter("pack-")}")
+            }
+        }
 
-        backendCards.forEach { card ->
+        state.backendCards.forEach { card ->
             GlassCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -62,36 +74,31 @@ fun BackendsAndPacksScreen(
                 ) {
                     Text(
                         text = card.backend.displayName,
-                        color = AeroColors.TextPrimary,
+                        color = palette.textPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f)
                     )
                     StatusPill(
-                        text = if (card.supported) "Supported" else "Dormant / Advisory",
-                        color = if (card.supported) AeroColors.AccentGreen else AeroColors.AccentAmber
+                        text = if (card.supported) "Ready Slot" else "Dormant / Advisory",
+                        color = if (card.supported) palette.green else palette.amber
                     )
                 }
 
                 Text(
                     text = card.backend.description,
-                    color = AeroColors.TextSecondary,
+                    color = palette.textSecondary,
                     fontSize = 11.sp
                 )
 
                 val prep = card.prepareResult
                 if (prep != null) {
-                    KeyValueRow("Status", prep.statusLabel)
-                    Text(
-                        text = prep.summary,
-                        color = AeroColors.TextSecondary,
-                        fontSize = 11.sp
-                    )
+                    KeyValueRow("Slot Status", prep.statusLabel)
+                    Text(prep.summary, color = palette.textSecondary, fontSize = 11.sp)
                     if (prep.envPreview.isNotEmpty()) {
-                        val envText = prep.envPreview.entries.joinToString("\n") { (k, v) -> "$k=$v" }
                         Text(
-                            text = envText,
-                            color = AeroColors.AccentCyanSoft,
+                            text = prep.envPreview.entries.joinToString("\n") { (k, v) -> "$k=$v" },
+                            color = palette.accent,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace
                         )
@@ -99,46 +106,33 @@ fun BackendsAndPacksScreen(
                 }
 
                 if (card.lastLaunchMessage != null) {
-                    Text(
-                        text = card.lastLaunchMessage,
-                        color = AeroColors.AccentAmber,
-                        fontSize = 11.sp
-                    )
+                    Text(card.lastLaunchMessage, color = palette.amber, fontSize = 11.sp)
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onPrepareBackend(card.backend.id) }) {
+                    OutlinedButton(onClick = { controller.prepareBackend(card.backend.id) }) {
                         Text("Refresh Env", fontSize = 11.sp)
                     }
-                    Button(
-                        onClick = { onLaunchBackendStub(card.backend.id) },
-                        colors = ButtonDefaults.buttonColors(containerColor = AeroColors.AccentCyan)
-                    ) {
-                        Text("Test Stub Launch", fontSize = 11.sp)
+                    Button(onClick = { controller.launchBackendStub(card.backend.id) }) {
+                        Text("Test Slot", fontSize = 11.sp)
                     }
                 }
             }
         }
 
         Text(
-            text = "Runtime Pack Manifest (packs.json)",
-            color = AeroColors.TextPrimary,
+            text = "Milestone 2 Pack Manifest (packs.json)",
+            color = palette.textPrimary,
             fontSize = 14.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.SemiBold
         )
 
-        if (manifestError != null) {
-            GlassCard(borderColor = AeroColors.AccentRed.copy(alpha = 0.5f)) {
-                Text(manifestError, color = AeroColors.AccentRed, fontSize = 12.sp)
+        if (state.manifestError != null) {
+            GlassCard(borderColor = palette.red.copy(alpha = 0.5f)) {
+                Text(state.manifestError, color = palette.red, fontSize = 12.sp)
             }
-        } else if (packManifest != null) {
-            Text(
-                text = "Manifest schema v${packManifest.schema} · ${packManifest.packs.size} Milestone 2 placeholder packs",
-                color = AeroColors.TextSecondary,
-                fontSize = 11.sp
-            )
-
-            packManifest.packs.forEach { pack ->
+        } else if (state.packManifest != null) {
+            state.packManifest.packs.forEach { pack ->
                 GlassCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -147,16 +141,16 @@ fun BackendsAndPacksScreen(
                     ) {
                         Text(
                             text = pack.name,
-                            color = AeroColors.TextPrimary,
+                            color = palette.textPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f)
                         )
-                        StatusPill(text = "${pack.approxSizeMb} MB", color = AeroColors.AccentCyanSoft)
+                        StatusPill(text = "${pack.approxSizeMb} MB")
                     }
                     KeyValueRow("Pack ID", pack.id, monospaceValue = true)
                     KeyValueRow("Min RAM", "${pack.minRamMb} MB")
-                    KeyValueRow("SHA-256", pack.sha256, monospaceValue = true, valueColor = AeroColors.AccentAmber)
+                    KeyValueRow("SHA-256", pack.sha256, monospaceValue = true, valueColor = palette.amber)
                     KeyValueRow("URL", pack.url, monospaceValue = true)
                     KeyValueRow("Licenses", pack.licenses.joinToString(", "))
                 }

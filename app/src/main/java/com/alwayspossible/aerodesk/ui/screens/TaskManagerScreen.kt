@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-AlwaysPossible-Commercial
+
+package com.alwayspossible.aerodesk.ui.screens
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.ListAlt
+import androidx.compose.material.icons.rounded.MiscellaneousServices
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.alwayspossible.aerodesk.state.AeroDeskController
+import com.alwayspossible.aerodesk.state.AeroDeskUiState
+import com.alwayspossible.aerodesk.state.TaskManagerTab
+import com.alwayspossible.aerodesk.ui.components.GlassCard
+import com.alwayspossible.aerodesk.ui.components.KeyValueRow
+import com.alwayspossible.aerodesk.ui.components.StatusPill
+import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
+
+@Composable
+fun TaskManagerScreen(
+    state: AeroDeskUiState,
+    controller: AeroDeskController
+) {
+    val palette = LocalAeroPalette.current
+
+    Row(modifier = Modifier.fillMaxSize()) {
+        // Left Navigation Rail
+        Column(
+            modifier = Modifier
+                .width(148.dp)
+                .fillMaxHeight()
+                .background(palette.sidebarBg)
+                .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            TaskManagerTab.entries.forEach { tab ->
+                val selected = state.taskManagerTab == tab
+                val icon = when (tab) {
+                    TaskManagerTab.PROCESSES -> Icons.Rounded.ListAlt
+                    TaskManagerTab.PERFORMANCE -> Icons.Rounded.Insights
+                    TaskManagerTab.SERVICES -> Icons.Rounded.MiscellaneousServices
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (selected) palette.accent.copy(alpha = 0.18f) else Color.Transparent)
+                        .clickable { controller.setTaskManagerTab(tab) }
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = tab.label,
+                        tint = if (selected) palette.accent else palette.textSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = tab.label,
+                        color = if (selected) palette.textPrimary else palette.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+
+        VerticalDivider(color = palette.border)
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            when (state.taskManagerTab) {
+                TaskManagerTab.PROCESSES -> {
+                    Text("Running Apps & Processes", color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+
+                    GlassCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("HostBridgeDaemon", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Local Unix JSON-RPC service", color = palette.textSecondary, fontSize = 10.sp)
+                            }
+                            StatusPill(
+                                text = if (state.hostBridgeRunning) "Running" else "Stopped",
+                                color = if (state.hostBridgeRunning) palette.green else palette.red
+                            )
+                        }
+                    }
+
+                    state.windows.forEach { win ->
+                        GlassCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(win.title, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        text = if (win.minimized) "Minimized" else if (win.maximized) "Maximized" else "Floating",
+                                        color = palette.textSecondary,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                                OutlinedButton(onClick = { controller.closeWindow(win.id) }) {
+                                    Icon(Icons.Rounded.Close, null, modifier = Modifier.size(13.dp))
+                                    Text(" End task", fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                TaskManagerTab.PERFORMANCE -> {
+                    Text("System Performance", color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    val t = state.telemetry
+                    val p = state.profile
+
+                    GlassCard {
+                        val usedMb = if (t != null) (t.totalRamMb - t.availableRamMb).coerceAtLeast(0L) else 0L
+                        val ramRatio = if (t != null && t.totalRamMb > 0L) usedMb.toFloat() / t.totalRamMb.toFloat() else 0f
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Memory (RAM)", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (t != null) "$usedMb / ${t.totalRamMb} MB" else "--",
+                                color = palette.accent,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+
+                        // Live Canvas Sparkline
+                        val samples = state.ramHistory.ifEmpty { listOf(ramRatio) }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(84.dp)
+                                .background(palette.sidebarBg, RoundedCornerShape(6.dp))
+                                .padding(6.dp)
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val w = size.width
+                                val h = size.height
+                                // Subtle gridlines
+                                listOf(0.25f, 0.5f, 0.75f).forEach { frac ->
+                                    drawLine(
+                                        color = palette.border,
+                                        start = Offset(0f, h * frac),
+                                        end = Offset(w, h * frac),
+                                        strokeWidth = 1f
+                                    )
+                                }
+                                if (samples.size >= 2) {
+                                    val path = Path()
+                                    val stepX = w / (samples.size - 1).coerceAtLeast(1)
+                                    samples.forEachIndexed { idx, value ->
+                                        val x = idx * stepX
+                                        val y = h - (value.coerceIn(0f, 1f) * h)
+                                        if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                    }
+                                    drawPath(
+                                        path = path,
+                                        color = palette.accent,
+                                        style = Stroke(width = 3f)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (p != null) {
+                            KeyValueRow("Runtime Soft Cap", "${p.ramCapMb} MB (${p.ramCapPercent}%)")
+                        }
+                    }
+
+                    GlassCard {
+                        Text("Storage, Battery & GPU", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        if (t != null) {
+                            val storageRatio = if (t.totalStorageMb > 0L) {
+                                (t.totalStorageMb - t.freeStorageMb).toFloat() / t.totalStorageMb.toFloat()
+                            } else 0f
+                            Text("Internal Storage (${t.freeStorageMb / 1024} GB free)", color = palette.textSecondary, fontSize = 11.sp)
+                            LinearProgressIndicator(
+                                progress = { storageRatio.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                color = palette.accent,
+                                trackColor = palette.border
+                            )
+                            KeyValueRow("Battery", "${t.batteryPercent}% (${if (t.isCharging) "Charging" else "Discharging"})")
+                            KeyValueRow("Thermal Status", t.thermalStatus)
+                        }
+                        if (p != null) {
+                            KeyValueRow("GPU Renderer", p.gpuRenderer, monospaceValue = true)
+                            KeyValueRow("GPU Family", p.gpuFamily.name, monospaceValue = true)
+                        }
+                    }
+                }
+                TaskManagerTab.SERVICES -> {
+                    Text("AeroDesk Services", color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    GlassCard {
+                        KeyValueRow("Host Bridge Socket", state.hostBridgeSocketPath, monospaceValue = true)
+                        KeyValueRow("Daemon State", if (state.hostBridgeRunning) "Active" else "Stopped")
+                        KeyValueRow("shell.exec Gate", if (state.hostBridgeShellExecEnabled) "Enabled" else "Disabled (Safe Default)")
+                        KeyValueRow("Privilege Provider", state.profile?.privilegeMode?.name ?: "STANDARD")
+                        KeyValueRow("Privilege Detail", state.privilegeSnapshot?.statusDetail ?: "--")
+                    }
+                }
+            }
+        }
+    }
+}

@@ -2,50 +2,38 @@
 
 package com.alwayspossible.aerodesk.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.alwayspossible.aerodesk.BuildConfig
 import com.alwayspossible.aerodesk.state.AeroDeskController
+import com.alwayspossible.aerodesk.state.SettingsCategory
+import com.alwayspossible.aerodesk.state.TaskbarAlignment
+import com.alwayspossible.aerodesk.state.ThemeMode
 import com.alwayspossible.aerodesk.state.WindowKind
-import com.alwayspossible.aerodesk.ui.components.StartMenuDrawer
-import com.alwayspossible.aerodesk.ui.components.SystemTrayPopup
+import com.alwayspossible.aerodesk.ui.components.CalendarNotificationFlyout
+import com.alwayspossible.aerodesk.ui.components.DesktopSurface
+import com.alwayspossible.aerodesk.ui.components.HiddenTrayFlyout
+import com.alwayspossible.aerodesk.ui.components.LockScreenOverlay
+import com.alwayspossible.aerodesk.ui.components.QuickSettingsFlyout
+import com.alwayspossible.aerodesk.ui.components.StartMenuOverlay
+import com.alwayspossible.aerodesk.ui.components.TaskViewOverlay
 import com.alwayspossible.aerodesk.ui.components.Taskbar
+import com.alwayspossible.aerodesk.ui.components.WallpaperBackground
 import com.alwayspossible.aerodesk.ui.components.WindowFrame
 import com.alwayspossible.aerodesk.ui.screens.AboutScreen
-import com.alwayspossible.aerodesk.ui.screens.BackendsAndPacksScreen
-import com.alwayspossible.aerodesk.ui.screens.DeviceProfilerScreen
+import com.alwayspossible.aerodesk.ui.screens.AppsAndRuntimesScreen
 import com.alwayspossible.aerodesk.ui.screens.FileExplorerScreen
 import com.alwayspossible.aerodesk.ui.screens.SettingsScreen
-import com.alwayspossible.aerodesk.ui.theme.AeroColors
+import com.alwayspossible.aerodesk.ui.screens.TaskManagerScreen
+import com.alwayspossible.aerodesk.ui.screens.TerminalScreen
 
 @Composable
 fun AeroDeskShell(controller: AeroDeskController) {
@@ -55,199 +43,182 @@ fun AeroDeskShell(controller: AeroDeskController) {
         .maxByOrNull { it.zIndex }
         ?.id
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(AeroColors.AmoledBlack)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        Color(0x1F38BDF8),
-                        Color.Transparent
-                    ),
-                    radius = 900f
-                )
-            )
-            .systemBarsPadding()
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        WallpaperBackground(personalization = state.personalization)
+
         Column(modifier = Modifier.fillMaxSize()) {
-            // Desktop Workspace Canvas
+            // Desktop Work Area (cleanly above the 44 dp taskbar)
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { controller.dismissOverlays() }
-                    )
+                    .fillMaxWidth()
             ) {
-                val desktopWidthDp = maxWidth.value
-                val desktopHeightDp = maxHeight.value
+                val workW = maxWidth.value
+                val workH = maxHeight.value
 
-                // Desktop Icons column
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    DesktopShortcutIcon(
-                        label = "Device Profiler",
-                        icon = Icons.Rounded.Memory,
-                        onClick = { controller.openWindow(WindowKind.PROFILER) }
-                    )
-                    DesktopShortcutIcon(
-                        label = "Explorer (Z:\\)",
-                        icon = Icons.Rounded.Folder,
-                        onClick = { controller.openWindow(WindowKind.EXPLORER) }
-                    )
-                    DesktopShortcutIcon(
-                        label = "Runtimes & Packs",
-                        icon = Icons.Rounded.Terminal,
-                        onClick = { controller.openWindow(WindowKind.BACKENDS) }
-                    )
-                    DesktopShortcutIcon(
-                        label = "Settings",
-                        icon = Icons.Rounded.Settings,
-                        onClick = { controller.openWindow(WindowKind.SETTINGS) }
-                    )
+                LaunchedEffect(workW, workH) {
+                    controller.updateViewportSize(workW, workH)
                 }
 
-                // Watermark label in bottom-right of desktop canvas
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(16.dp),
-                    horizontalAlignment = Alignment.End
-                ) {
-                    Text(
-                        text = "AeroDesk",
-                        color = Color.White.copy(alpha = 0.22f),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Powered by Always Possible · v${BuildConfig.VERSION_NAME}",
-                        color = Color.White.copy(alpha = 0.14f),
-                        fontSize = 11.sp
-                    )
-                }
+                DesktopSurface(
+                    personalization = state.personalization,
+                    desktopFolders = state.desktopFolders,
+                    selectedId = state.selectedDesktopId,
+                    onSelect = { controller.selectDesktopItem(it) },
+                    onDismissOverlays = { controller.dismissOverlays() },
+                    onOpenWindow = { kind, expLoc, setCat ->
+                        controller.openWindow(
+                            kind = kind,
+                            explorerTarget = expLoc,
+                            settingsCategory = setCat
+                        )
+                    },
+                    onOpenWorkspaceFolder = { rel -> controller.openWorkspaceFolderInExplorer(rel) },
+                    onChangeIconSize = { sz ->
+                        controller.updatePersonalization { it.copy(desktopIconSize = sz) }
+                    },
+                    onToggleShowIcons = { show ->
+                        controller.updatePersonalization { it.copy(showDesktopIcons = show) }
+                    },
+                    onSortDesktop = { mode -> controller.setDesktopSortMode(mode) },
+                    onRefreshDesktop = { controller.refreshDesktopFolders() },
+                    onCreateDesktopFolder = { name -> controller.createDesktopFolder(name) }
+                )
 
-                // Floating draggable & resizable windows sorted by zIndex
+                // Floating / Maximized / Snapped Windows
                 state.windows.sortedBy { it.zIndex }.forEach { window ->
                     WindowFrame(
                         window = window,
                         isFocused = window.id == focusedWindowId,
-                        desktopWidthDp = desktopWidthDp,
-                        desktopHeightDp = desktopHeightDp,
+                        workWidthDp = workW,
+                        workHeightDp = workH,
                         onFocus = { controller.focusWindow(window.id) },
                         onClose = { controller.closeWindow(window.id) },
                         onMinimize = { controller.toggleMinimize(window.id) },
                         onMaximize = { controller.toggleMaximize(window.id) },
-                        onMove = { dx, dy ->
-                            controller.moveWindow(window.id, dx, dy, desktopWidthDp, desktopHeightDp)
-                        },
-                        onResize = { dw, dh ->
-                            controller.resizeWindow(window.id, dw, dh, desktopWidthDp, desktopHeightDp)
-                        }
+                        onSnap = { layout -> controller.snapWindow(window.id, layout, workW, workH) },
+                        onMove = { dx, dy -> controller.moveWindow(window.id, dx, dy, workW, workH) },
+                        onResize = { dw, dh -> controller.resizeWindow(window.id, dw, dh, workW, workH) }
                     ) {
                         when (window.kind) {
-                            WindowKind.PROFILER -> DeviceProfilerScreen(
-                                isProfiling = state.isProfiling,
-                                profile = state.profile,
-                                privilegeSnapshot = state.privilegeSnapshot,
-                                onRefresh = { controller.refreshProfile() }
-                            )
-                            WindowKind.EXPLORER -> FileExplorerScreen(
-                                currentRelativePath = state.explorerCurrentRelativePath,
-                                entries = state.explorerEntries,
-                                error = state.explorerError,
-                                onNavigate = { path -> controller.refreshExplorer(path) }
-                            )
-                            WindowKind.BACKENDS -> BackendsAndPacksScreen(
-                                backendCards = state.backendCards,
-                                packManifest = state.packManifest,
-                                manifestError = state.manifestError,
-                                onPrepareBackend = { id -> controller.prepareBackend(id) },
-                                onLaunchBackendStub = { id -> controller.launchBackendStub(id) }
-                            )
-                            WindowKind.SETTINGS -> SettingsScreen(
-                                forceUnrootedTestMode = state.forceUnrootedTestMode,
-                                shellExecEnabled = state.hostBridgeShellExecEnabled,
-                                hostBridgeRunning = state.hostBridgeRunning,
-                                hostBridgeSocketPath = state.hostBridgeSocketPath,
-                                hostBridgeTokenPreview = state.hostBridgeTokenPreview,
-                                hostBridgeLog = state.hostBridgeLog,
-                                phantomProcessGuide = state.phantomProcessGuide,
-                                onToggleForceUnrooted = { controller.setForceUnrootedTestMode(it) },
-                                onToggleShellExec = { controller.setHostBridgeShellExecEnabled(it) },
-                                onTestRpc = { method, params ->
-                                    controller.runHostBridgeRpcTest(method, params)
-                                },
-                                onOpenAbout = { controller.openWindow(WindowKind.ABOUT) }
-                            )
+                            WindowKind.EXPLORER -> FileExplorerScreen(state = state, controller = controller)
+                            WindowKind.TERMINAL -> TerminalScreen(state = state, controller = controller)
+                            WindowKind.TASK_MANAGER -> TaskManagerScreen(state = state, controller = controller)
+                            WindowKind.SETTINGS -> SettingsScreen(state = state, controller = controller)
+                            WindowKind.APPS_RUNTIMES -> AppsAndRuntimesScreen(state = state, controller = controller)
                             WindowKind.ABOUT -> AboutScreen()
                         }
                     }
                 }
             }
 
-            // Bottom Windows 11-inspired Taskbar
+            // Authentic 44 dp Windows 11 Taskbar
             Taskbar(
+                personalization = state.personalization,
                 windows = state.windows,
                 startMenuOpen = state.startMenuOpen,
+                taskViewOpen = state.taskViewOpen,
                 telemetry = state.telemetry,
-                onToggleStartMenu = { controller.toggleStartMenu() },
-                onOpenOrFocusKind = { kind -> controller.openWindow(kind) },
-                onToggleTray = { controller.toggleTrayExpanded() }
+                onToggleStartMenu = { focusSearch -> controller.toggleStartMenu(focusSearch) },
+                onToggleTaskView = { controller.toggleTaskView() },
+                onClickTaskbarApp = { kind -> controller.focusOrToggleWindowFromTaskbar(kind) },
+                onToggleHiddenTray = { controller.toggleHiddenTray() },
+                onToggleQuickSettings = { controller.toggleQuickSettings() },
+                onToggleCalendar = { controller.toggleCalendarFlyout() },
+                onShowDesktop = { controller.toggleShowDesktop() }
+            )
+        }
+
+        // Overlays anchored cleanly above taskbar
+        if (state.taskViewOpen) {
+            TaskViewOverlay(
+                state = state,
+                onSelectWindow = { id -> controller.focusWindow(id) },
+                onCloseWindow = { id -> controller.closeWindow(id) },
+                onCloseAll = { controller.closeAllWindows() },
+                onDismiss = { controller.dismissOverlays() }
             )
         }
 
         if (state.startMenuOpen) {
-            StartMenuDrawer(
-                profile = state.profile,
-                onSelectWindow = { kind -> controller.openWindow(kind) },
-                modifier = Modifier.align(Alignment.BottomCenter)
+            val startAlignment = if (state.personalization.taskbarAlignment == TaskbarAlignment.CENTER) {
+                Alignment.BottomCenter
+            } else {
+                Alignment.BottomStart
+            }
+            StartMenuOverlay(
+                state = state,
+                onSearchChange = { controller.setStartSearchQuery(it) },
+                onToggleAllApps = { controller.toggleStartAllApps() },
+                onTogglePowerMenu = { controller.toggleStartPowerMenu() },
+                onLaunchApp = { kind, expLoc, setCat ->
+                    controller.openWindow(
+                        kind = kind,
+                        explorerTarget = expLoc,
+                        settingsCategory = setCat
+                    )
+                },
+                onOpenWorkspaceFolder = { rel -> controller.openWorkspaceFolderInExplorer(rel) },
+                onLock = { controller.lockScreen() },
+                onRestartShell = { controller.restartShell() },
+                onExit = { controller.exitAeroDesk() },
+                modifier = Modifier.align(startAlignment)
             )
         }
 
-        if (state.trayExpanded) {
-            SystemTrayPopup(
-                telemetry = state.telemetry,
-                hostBridgeRunning = state.hostBridgeRunning,
-                onClose = { controller.dismissOverlays() },
+        if (state.hiddenTrayOpen) {
+            HiddenTrayFlyout(
+                state = state,
+                onOpenSecuritySettings = {
+                    controller.openWindow(WindowKind.SETTINGS, settingsCategory = SettingsCategory.PRIVACY_SECURITY)
+                },
                 modifier = Modifier.align(Alignment.BottomEnd)
             )
         }
-    }
-}
 
-@Composable
-private fun DesktopShortcutIcon(
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .background(Color.White.copy(alpha = 0.04f), RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = AeroColors.AccentCyanSoft,
-            modifier = Modifier.size(26.dp)
-        )
-        Text(
-            text = label,
-            color = AeroColors.TextPrimary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium
-        )
+        if (state.quickSettingsOpen) {
+            QuickSettingsFlyout(
+                state = state,
+                onToggleTouchMode = {
+                    controller.updatePersonalization {
+                        val next = !it.touchMode
+                        it.copy(touchMode = next, singleTapOpen = next)
+                    }
+                },
+                onToggleTheme = {
+                    controller.updatePersonalization {
+                        val next = if (it.themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK
+                        it.copy(themeMode = next)
+                    }
+                },
+                onToggleForceUnrooted = {
+                    controller.setForceUnrootedTestMode(!state.forceUnrootedTestMode)
+                },
+                onBrightnessChange = { value ->
+                    controller.updatePersonalization { it.copy(brightnessPreview = value) }
+                },
+                onOpenSettings = {
+                    controller.openWindow(WindowKind.SETTINGS, settingsCategory = SettingsCategory.PRIVACY_SECURITY)
+                },
+                modifier = Modifier.align(Alignment.BottomEnd)
+            )
+        }
+
+        if (state.calendarFlyoutOpen) {
+            CalendarNotificationFlyout(
+                state = state,
+                onOpenSecuritySettings = {
+                    controller.openWindow(WindowKind.SETTINGS, settingsCategory = SettingsCategory.PRIVACY_SECURITY)
+                },
+                modifier = Modifier.align(Alignment.BottomEnd)
+            )
+        }
+
+        if (state.isLocked) {
+            LockScreenOverlay(
+                state = state,
+                onUnlock = { controller.unlockScreen() }
+            )
+        }
     }
 }

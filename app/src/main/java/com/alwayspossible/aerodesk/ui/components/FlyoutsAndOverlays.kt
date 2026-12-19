@@ -1,0 +1,944 @@
+// SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-AlwaysPossible-Commercial
+
+package com.alwayspossible.aerodesk.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeveloperMode
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.alwayspossible.aerodesk.BuildConfig
+import com.alwayspossible.aerodesk.state.AeroDeskUiState
+import com.alwayspossible.aerodesk.state.ExplorerLocation
+import com.alwayspossible.aerodesk.state.NotificationSeverity
+import com.alwayspossible.aerodesk.state.SettingsCategory
+import com.alwayspossible.aerodesk.state.ThemeMode
+import com.alwayspossible.aerodesk.state.WindowKind
+import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+private data class StartAppEntry(
+    val title: String,
+    val subtitle: String,
+    val glyph: DesktopGlyph,
+    val kind: WindowKind,
+    val explorerLocation: ExplorerLocation? = null,
+    val settingsCategory: SettingsCategory? = null
+)
+
+@Composable
+fun StartMenuOverlay(
+    state: AeroDeskUiState,
+    onSearchChange: (String) -> Unit,
+    onToggleAllApps: () -> Unit,
+    onTogglePowerMenu: () -> Unit,
+    onLaunchApp: (WindowKind, ExplorerLocation?, SettingsCategory?) -> Unit,
+    onOpenWorkspaceFolder: (String) -> Unit,
+    onLock: () -> Unit,
+    onRestartShell: () -> Unit,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAeroPalette.current
+    val allEntries = remember {
+        listOf(
+            StartAppEntry("File Explorer", "Browse workspace & drives", DesktopGlyph.FILE_EXPLORER, WindowKind.EXPLORER, ExplorerLocation.HOME),
+            StartAppEntry("This PC", "Drives & hardware specs", DesktopGlyph.THIS_PC, WindowKind.EXPLORER, ExplorerLocation.THIS_PC),
+            StartAppEntry("Recycle Bin", "Deleted workspace items", DesktopGlyph.RECYCLE_BIN, WindowKind.EXPLORER, ExplorerLocation.RECYCLE_BIN),
+            StartAppEntry("Terminal", "AeroDesk console", DesktopGlyph.TERMINAL, WindowKind.TERMINAL),
+            StartAppEntry("Task Manager", "Processes & performance", DesktopGlyph.TASK_MANAGER, WindowKind.TASK_MANAGER),
+            StartAppEntry("Settings", "System & personalization", DesktopGlyph.SETTINGS, WindowKind.SETTINGS, settingsCategory = SettingsCategory.SYSTEM),
+            StartAppEntry("Personalize", "Wallpaper, theme & taskbar", DesktopGlyph.SETTINGS, WindowKind.SETTINGS, settingsCategory = SettingsCategory.PERSONALIZATION),
+            StartAppEntry("Apps & Runtimes", "Wine, Linux Dev & AVF", DesktopGlyph.APPS_RUNTIMES, WindowKind.APPS_RUNTIMES),
+            StartAppEntry("About AeroDesk", "Version & licensing", DesktopGlyph.ABOUT, WindowKind.ABOUT)
+        )
+    }
+
+    val query = state.startSearchQuery.trim()
+    val filteredApps = remember(query, state.startShowAllApps) {
+        val base = if (state.startShowAllApps) allEntries.sortedBy { it.title } else allEntries
+        if (query.isEmpty()) base else base.filter {
+            it.title.contains(query, ignoreCase = true) ||
+                it.subtitle.contains(query, ignoreCase = true)
+        }
+    }
+    val filteredFolders = remember(query, state.desktopFolders) {
+        if (query.isEmpty()) emptyList() else state.desktopFolders.filter {
+            it.name.contains(query, ignoreCase = true)
+        }
+    }
+
+    Surface(
+        modifier = modifier
+            .widthIn(min = 320.dp, max = 480.dp)
+            .padding(horizontal = 12.dp, vertical = 52.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = palette.flyoutBg,
+        border = BorderStroke(1.dp, palette.border),
+        shadowElevation = 24.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Search Box
+            OutlinedTextField(
+                value = state.startSearchQuery,
+                onValueChange = onSearchChange,
+                singleLine = true,
+                placeholder = { Text("Search apps, settings, and desktop files", fontSize = 12.sp) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (query.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .height(220.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Search Results",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    filteredApps.forEach { app ->
+                        StartListRow(
+                            title = app.title,
+                            subtitle = app.subtitle,
+                            glyph = app.glyph,
+                            accent = palette.accent,
+                            onClick = { onLaunchApp(app.kind, app.explorerLocation, app.settingsCategory) }
+                        )
+                    }
+                    filteredFolders.forEach { entry ->
+                        StartListRow(
+                            title = entry.name,
+                            subtitle = "Desktop/${entry.name}",
+                            glyph = if (entry.isDirectory) DesktopGlyph.FOLDER else DesktopGlyph.DOCUMENT,
+                            accent = palette.accent,
+                            onClick = { onOpenWorkspaceFolder(entry.relativePath) }
+                        )
+                    }
+                    if (filteredApps.isEmpty() && filteredFolders.isEmpty()) {
+                        Text("No matching results.", color = palette.textSecondary, fontSize = 12.sp)
+                    }
+                }
+            } else {
+                // Pinned / All apps header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (state.startShowAllApps) "All apps" else "Pinned",
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TextButton(onClick = onToggleAllApps) {
+                        Text(
+                            text = if (state.startShowAllApps) "‹ Back" else "All apps ›",
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                if (!state.startShowAllApps) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(142.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(allEntries.take(8)) { app ->
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        onLaunchApp(app.kind, app.explorerLocation, app.settingsCategory)
+                                    }
+                                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                AeroGlyphIcon(
+                                    glyph = app.glyph,
+                                    size = 24.dp,
+                                    accent = palette.accent
+                                )
+                                Text(
+                                    text = app.title,
+                                    color = palette.textPrimary,
+                                    fontSize = 10.sp,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(142.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        filteredApps.forEach { app ->
+                            StartListRow(
+                                title = app.title,
+                                subtitle = app.subtitle,
+                                glyph = app.glyph,
+                                accent = palette.accent,
+                                onClick = {
+                                    onLaunchApp(app.kind, app.explorerLocation, app.settingsCategory)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Recommended section
+                Text(
+                    text = "Recommended",
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    state.recommendedItems.take(3).forEach { rec ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    onLaunchApp(rec.windowKind, rec.explorerLocation, null)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AeroGlyphIcon(
+                                    glyph = rec.windowKind.glyph,
+                                    size = 18.dp,
+                                    accent = palette.accent
+                                )
+                                Text(
+                                    text = rec.title,
+                                    color = palette.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Text(
+                                text = rec.subtitle,
+                                color = palette.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = palette.border)
+
+            // Bottom Profile + Power Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onLaunchApp(WindowKind.ABOUT, null, null) }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .background(palette.accent.copy(alpha = 0.24f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "AP",
+                            color = palette.accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Always Possible",
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "AeroDesk v${BuildConfig.VERSION_NAME}",
+                            color = palette.textSecondary,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onTogglePowerMenu),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PowerSettingsNew,
+                            contentDescription = "Power",
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = state.startPowerMenuOpen,
+                        onDismissRequest = onTogglePowerMenu,
+                        containerColor = palette.flyoutBg
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Lock Screen", fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(16.dp)) },
+                            onClick = onLock
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Restart Shell", fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp)) },
+                            onClick = onRestartShell
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Exit AeroDesk", fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.PowerSettingsNew, null, modifier = Modifier.size(16.dp)) },
+                            onClick = onExit
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StartListRow(
+    title: String,
+    subtitle: String,
+    glyph: DesktopGlyph,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    val palette = LocalAeroPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AeroGlyphIcon(glyph = glyph, size = 18.dp, accent = accent)
+        Column {
+            Text(title, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = palette.textSecondary, fontSize = 10.sp)
+        }
+    }
+}
+
+@Composable
+fun HiddenTrayFlyout(
+    state: AeroDeskUiState,
+    onOpenSecuritySettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAeroPalette.current
+    Surface(
+        modifier = modifier
+            .width(230.dp)
+            .padding(end = 90.dp, bottom = 50.dp),
+        shape = RoundedCornerShape(8.dp),
+        color = palette.flyoutBg,
+        border = BorderStroke(1.dp, palette.border),
+        shadowElevation = 18.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("System Services", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onOpenSecuritySettings)
+                    .padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Security,
+                    contentDescription = null,
+                    tint = if (state.hostBridgeRunning) palette.green else palette.red,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column {
+                    Text(
+                        text = if (state.hostBridgeRunning) "Host Bridge Active" else "Host Bridge Stopped",
+                        color = palette.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Mode: ${state.profile?.privilegeMode?.name ?: "STANDARD"}",
+                        color = palette.textSecondary,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun QuickSettingsFlyout(
+    state: AeroDeskUiState,
+    onToggleTouchMode: () -> Unit,
+    onToggleTheme: () -> Unit,
+    onToggleForceUnrooted: () -> Unit,
+    onBrightnessChange: (Float) -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAeroPalette.current
+    val telemetry = state.telemetry
+
+    Surface(
+        modifier = modifier
+            .width(300.dp)
+            .padding(end = 10.dp, bottom = 50.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = palette.flyoutBg,
+        border = BorderStroke(1.dp, palette.border),
+        shadowElevation = 22.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QuickTile(
+                    title = if (state.personalization.touchMode) "Touch Mode" else "Mouse Mode",
+                    icon = if (state.personalization.touchMode) Icons.Rounded.TouchApp else Icons.Rounded.Mouse,
+                    active = state.personalization.touchMode,
+                    modifier = Modifier.weight(1f),
+                    onClick = onToggleTouchMode
+                )
+                QuickTile(
+                    title = if (state.personalization.themeMode == ThemeMode.DARK) "Dark Theme" else "Light Theme",
+                    icon = if (state.personalization.themeMode == ThemeMode.DARK) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                    active = state.personalization.themeMode == ThemeMode.DARK,
+                    modifier = Modifier.weight(1f),
+                    onClick = onToggleTheme
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QuickTile(
+                    title = if (state.hostBridgeRunning) "Bridge Online" else "Bridge Offline",
+                    icon = Icons.Rounded.Security,
+                    active = state.hostBridgeRunning,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenSettings
+                )
+                QuickTile(
+                    title = if (state.forceUnrootedTestMode) "Sim Unrooted" else "Normal Root",
+                    icon = Icons.Rounded.DeveloperMode,
+                    active = state.forceUnrootedTestMode,
+                    modifier = Modifier.weight(1f),
+                    onClick = onToggleForceUnrooted
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Display Brightness (${(state.personalization.brightnessPreview * 100).toInt()}%)",
+                    color = palette.textSecondary,
+                    fontSize = 11.sp
+                )
+                Slider(
+                    value = state.personalization.brightnessPreview,
+                    onValueChange = onBrightnessChange,
+                    valueRange = 0.25f..1.0f
+                )
+            }
+
+            HorizontalDivider(color = palette.border)
+
+            if (telemetry != null) {
+                val ramRatio = if (telemetry.totalRamMb > 0) {
+                    (telemetry.totalRamMb - telemetry.availableRamMb).toFloat() / telemetry.totalRamMb.toFloat()
+                } else 0f
+                val storageRatio = if (telemetry.totalStorageMb > 0) {
+                    (telemetry.totalStorageMb - telemetry.freeStorageMb).toFloat() / telemetry.totalStorageMb.toFloat()
+                } else 0f
+
+                CompactMeter("RAM", "${telemetry.totalRamMb - telemetry.availableRamMb}/${telemetry.totalRamMb} MB", ramRatio)
+                CompactMeter("Storage", "${telemetry.freeStorageMb / 1024} GB free", storageRatio)
+                if (telemetry.batteryPercent >= 0) {
+                    CompactMeter(
+                        "Battery",
+                        "${telemetry.batteryPercent}% ${if (telemetry.isCharging) "(Charging)" else ""}",
+                        telemetry.batteryPercent / 100f
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickTile(
+    title: String,
+    icon: ImageVector,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val palette = LocalAeroPalette.current
+    Surface(
+        modifier = modifier
+            .height(50.dp)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(8.dp),
+        color = if (active) palette.accent else palette.cardBg,
+        border = BorderStroke(1.dp, if (active) palette.accent else palette.border)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = if (active) Color.White else palette.textPrimary,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = title,
+                color = if (active) Color.White else palette.textPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactMeter(label: String, valueText: String, ratio: Float) {
+    val palette = LocalAeroPalette.current
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(label, color = palette.textSecondary, fontSize = 10.sp)
+            Text(valueText, color = palette.textPrimary, fontSize = 10.sp)
+        }
+        LinearProgressIndicator(
+            progress = { ratio.coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp)),
+            color = palette.accent,
+            trackColor = palette.border
+        )
+    }
+}
+
+@Composable
+fun CalendarNotificationFlyout(
+    state: AeroDeskUiState,
+    onOpenSecuritySettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAeroPalette.current
+    val cal = remember { Calendar.getInstance() }
+    val monthHeader = remember {
+        SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(cal.time)
+    }
+    val todayDay = cal.get(Calendar.DAY_OF_MONTH)
+    val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    val firstOffset = remember {
+        val c = Calendar.getInstance()
+        c.set(Calendar.DAY_OF_MONTH, 1)
+        (c.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY).coerceIn(0, 6)
+    }
+
+    Surface(
+        modifier = modifier
+            .width(300.dp)
+            .padding(end = 10.dp, bottom = 50.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = palette.flyoutBg,
+        border = BorderStroke(1.dp, palette.border),
+        shadowElevation = 22.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Notifications", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            state.notifications.forEach { n ->
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = palette.cardBg,
+                    border = BorderStroke(
+                        1.dp,
+                        if (n.severity == NotificationSeverity.WARNING) palette.amber.copy(alpha = 0.6f) else palette.border
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (n.id == "phantom-process") onOpenSecuritySettings()
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        if (n.severity == NotificationSeverity.WARNING) {
+                            Icon(
+                                imageVector = Icons.Rounded.Warning,
+                                contentDescription = null,
+                                tint = palette.amber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Column {
+                            Text(n.title, color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(n.detail, color = palette.textSecondary, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = palette.border)
+
+            Text(monthHeader, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                listOf("Su", "Mo", "Tu", "We", "Th", "Fr", "Sa").forEach { d ->
+                    Text(d, color = palette.textSecondary, fontSize = 10.sp, modifier = Modifier.width(24.dp), textAlign = TextAlign.Center)
+                }
+            }
+
+            val totalCells = firstOffset + daysInMonth
+            val rows = (totalCells + 6) / 7
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                for (r in 0 until rows) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                        for (c in 0..6) {
+                            val cellIdx = r * 7 + c
+                            val dayNum = cellIdx - firstOffset + 1
+                            val isToday = dayNum == todayDay
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .background(
+                                        if (isToday) palette.accent else Color.Transparent,
+                                        CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (dayNum in 1..daysInMonth) {
+                                    Text(
+                                        text = dayNum.toString(),
+                                        color = if (isToday) Color.White else palette.textPrimary,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TaskViewOverlay(
+    state: AeroDeskUiState,
+    onSelectWindow: (String) -> Unit,
+    onCloseWindow: (String) -> Unit,
+    onCloseAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalAeroPalette.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.65f))
+            .clickable(onClick = onDismiss)
+            .padding(20.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = palette.accent,
+                        modifier = Modifier.clickable(onClick = onDismiss)
+                    ) {
+                        Text(
+                            text = "Desktop 1",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                    Text(
+                        text = "${state.windows.size} open window(s)",
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 12.sp
+                    )
+                }
+                if (state.windows.isNotEmpty()) {
+                    TextButton(onClick = onCloseAll) {
+                        Text("Close all", color = Color.White, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            if (state.windows.isEmpty()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("No open windows", color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp)
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 180.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(state.windows, key = { it.id }) { win ->
+                        Surface(
+                            modifier = Modifier
+                                .height(120.dp)
+                                .clickable { onSelectWindow(win.id) },
+                            shape = RoundedCornerShape(8.dp),
+                            color = palette.windowBg,
+                            border = BorderStroke(1.dp, palette.borderFocused)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxSize().padding(10.dp),
+                                verticalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        AeroGlyphIcon(glyph = win.kind.glyph, size = 16.dp, accent = palette.accent)
+                                        Text(
+                                            text = win.title,
+                                            color = palette.textPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Close",
+                                        tint = palette.textSecondary,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clickable { onCloseWindow(win.id) }
+                                    )
+                                }
+                                Text(
+                                    text = if (win.minimized) "Minimized" else if (win.maximized) "Maximized" else "Floating",
+                                    color = palette.textSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(44.dp))
+        }
+    }
+}
+
+@Composable
+fun LockScreenOverlay(
+    state: AeroDeskUiState,
+    onUnlock: () -> Unit
+) {
+    val now = remember { Date() }
+    val timeStr = remember {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
+    }
+    val dateStr = remember {
+        SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(now)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(onClick = onUnlock)
+    ) {
+        WallpaperBackground(personalization = state.personalization)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .padding(32.dp)
+        ) {
+            Column(
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 36.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = timeStr,
+                    color = Color.White,
+                    fontSize = 48.sp,
+                    fontWeight = FontWeight.Light
+                )
+                Text(
+                    text = dateStr,
+                    color = Color.White.copy(alpha = 0.88f),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            Column(
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Always Possible",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Tap anywhere to sign in to AeroDesk",
+                    color = Color.White.copy(alpha = 0.78f),
+                    fontSize = 12.sp
+                )
+            }
+        }
+    }
+}
