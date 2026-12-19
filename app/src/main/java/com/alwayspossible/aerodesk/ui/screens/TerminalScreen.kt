@@ -18,7 +18,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,13 +32,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alwayspossible.aerodesk.state.AeroDeskController
 import com.alwayspossible.aerodesk.state.AeroDeskUiState
+import com.alwayspossible.aerodesk.ui.components.AeroButton
+import com.alwayspossible.aerodesk.ui.theme.AeroMonoFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
 
 @Composable
@@ -51,6 +56,14 @@ fun TerminalScreen(
     var commandInput by remember { mutableStateOf("") }
     var historyCursor by remember { mutableIntStateOf(-1) }
     val scrollState = rememberScrollState()
+
+    val submitCommand = {
+        if (commandInput.isNotBlank()) {
+            controller.executeTerminalCommand(commandInput)
+            commandInput = ""
+            historyCursor = -1
+        }
+    }
 
     LaunchedEffect(state.terminalLines.size) {
         scrollState.animateScrollTo(scrollState.maxValue)
@@ -82,7 +95,7 @@ fun TerminalScreen(
                         text = quick,
                         color = Color(0xFFE2E8F0),
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = AeroMonoFamily,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
@@ -105,7 +118,7 @@ fun TerminalScreen(
                     text = line,
                     color = if (line.startsWith("C:\\")) Color(0xFF38BDF8) else Color(0xFFE2E8F0),
                     fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = AeroMonoFamily,
                     lineHeight = 16.sp
                 )
             }
@@ -113,7 +126,7 @@ fun TerminalScreen(
 
         HorizontalDivider(color = Color(0x26FFFFFF))
 
-        // Input Row
+        // Input Row (supports physical Enter key + soft keyboard Done + Run button)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -126,39 +139,51 @@ fun TerminalScreen(
                 text = "C:\\${state.terminalCwdRel.replace('/', '\\')}>",
                 color = Color(0xFF34D399),
                 fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace
+                fontFamily = AeroMonoFamily
             )
 
             BasicTextField(
                 value = commandInput,
-                onValueChange = { commandInput = it },
+                onValueChange = { next ->
+                    if (next.endsWith('\n')) {
+                        commandInput = next.trimEnd('\n', '\r')
+                        submitCommand()
+                    } else {
+                        commandInput = next
+                    }
+                },
                 singleLine = true,
                 cursorBrush = SolidColor(palette.accent),
                 textStyle = TextStyle(
                     color = Color.White,
                     fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = AeroMonoFamily
                 ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(
-                    onDone = {
-                        controller.executeTerminalCommand(commandInput)
-                        commandInput = ""
-                        historyCursor = -1
-                    }
-                ),
+                keyboardActions = KeyboardActions(onDone = { submitCommand() }),
                 decorationBox = { inner ->
                     if (commandInput.isEmpty()) {
                         Text(
                             text = "Type a command (e.g. help, sysinfo)...",
                             color = Color(0xFF64748B),
                             fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = AeroMonoFamily
                         )
                     }
                     inner()
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type == KeyEventType.KeyUp &&
+                            (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+                        ) {
+                            submitCommand()
+                            true
+                        } else {
+                            false
+                        }
+                    }
             )
 
             if (state.terminalCommandHistory.isNotEmpty()) {
@@ -177,15 +202,7 @@ fun TerminalScreen(
                 )
             }
 
-            Button(
-                onClick = {
-                    controller.executeTerminalCommand(commandInput)
-                    commandInput = ""
-                    historyCursor = -1
-                }
-            ) {
-                Text("Run", fontSize = 11.sp)
-            }
+            AeroButton(text = "Run", onClick = submitCommand)
         }
     }
 }

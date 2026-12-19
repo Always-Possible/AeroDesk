@@ -46,6 +46,11 @@ enum class DesktopIconSize(val label: String, val iconDp: Float, val cellWidthDp
     LARGE("Large icons", 46f, 100f)
 }
 
+enum class AndroidAppLaunchMode(val label: String) {
+    PC_FREEFORM("PC Freeform Window"),
+    STANDARD_FULLSCREEN("Standard Fullscreen")
+}
+
 data class PersonalizationState(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val accentPreset: AccentPreset = AccentPreset.CYAN,
@@ -58,7 +63,8 @@ data class PersonalizationState(
     val singleTapOpen: Boolean = true,
     val touchMode: Boolean = true,
     val brightnessPreview: Float = 0.85f,
-    val pinnedAndroidPackages: Set<String> = emptySet()
+    val pinnedAndroidPackages: Set<String> = emptySet(),
+    val androidAppLaunchMode: AndroidAppLaunchMode = AndroidAppLaunchMode.PC_FREEFORM
 )
 
 class PersonalizationPrefs(context: Context) {
@@ -100,7 +106,11 @@ class PersonalizationPrefs(context: Context) {
             touchMode = prefs.getBoolean(KEY_TOUCH_MODE, true),
             brightnessPreview = prefs.getFloat(KEY_BRIGHTNESS, 0.85f).coerceIn(0.25f, 1.0f),
             pinnedAndroidPackages = prefs.getStringSet(KEY_PINNED_ANDROID_APPS, emptySet())
-                ?.toSet().orEmpty()
+                ?.toSet().orEmpty(),
+            androidAppLaunchMode = enumOrDefault(
+                prefs.getString(KEY_ANDROID_LAUNCH_MODE, null),
+                AndroidAppLaunchMode.PC_FREEFORM
+            )
         )
     }
 
@@ -118,6 +128,7 @@ class PersonalizationPrefs(context: Context) {
             .putBoolean(KEY_TOUCH_MODE, state.touchMode)
             .putFloat(KEY_BRIGHTNESS, state.brightnessPreview)
             .putStringSet(KEY_PINNED_ANDROID_APPS, state.pinnedAndroidPackages)
+            .putString(KEY_ANDROID_LAUNCH_MODE, state.androidAppLaunchMode.name)
             .apply()
     }
 
@@ -158,5 +169,6 @@ class PersonalizationPrefs(context: Context) {
         private const val KEY_TOUCH_MODE = "touch_mode"
         private const val KEY_BRIGHTNESS = "brightness_preview"
         private const val KEY_PINNED_ANDROID_APPS = "pinned_android_apps"
+        private const val KEY_ANDROID_LAUNCH_MODE = "android_app_launch_mode"
     }
 }

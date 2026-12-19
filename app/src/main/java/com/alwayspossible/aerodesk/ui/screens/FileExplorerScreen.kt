@@ -83,13 +83,17 @@ import com.alwayspossible.aerodesk.state.AeroDeskUiState
 import com.alwayspossible.aerodesk.state.DesktopSortMode
 import com.alwayspossible.aerodesk.state.ExplorerLocation
 import com.alwayspossible.aerodesk.state.ExplorerViewMode
+import com.alwayspossible.aerodesk.ui.components.AeroButton
 import com.alwayspossible.aerodesk.ui.components.AeroGlyphIcon
+import com.alwayspossible.aerodesk.ui.components.AeroOutlinedButton
 import com.alwayspossible.aerodesk.ui.components.DesktopGlyph
 import com.alwayspossible.aerodesk.ui.components.GlassCard
 import com.alwayspossible.aerodesk.ui.components.KeyValueRow
 import com.alwayspossible.aerodesk.ui.components.StatusPill
 import com.alwayspossible.aerodesk.ui.theme.AeroColors
+import com.alwayspossible.aerodesk.ui.theme.AeroMonoFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
+import com.alwayspossible.aerodesk.workspace.StorageFormatter
 import com.alwayspossible.aerodesk.workspace.WorkspaceEntry
 
 @Composable
@@ -691,12 +695,8 @@ private fun ThisPcView(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onOpenPhoneFolder) {
-                Text("Open Phone Folder (SAF)", fontSize = 11.sp)
-            }
-            OutlinedButton(onClick = { controller.setExplorerPropertiesOpen(true) }) {
-                Text("This PC Properties", fontSize = 11.sp)
-            }
+            AeroOutlinedButton(text = "Open Phone Folder (SAF)", onClick = onOpenPhoneFolder)
+            AeroOutlinedButton(text = "This PC Properties", onClick = { controller.setExplorerPropertiesOpen(true) })
         }
 
         if (state.externalStorageSummary.isNotEmpty()) {
@@ -731,12 +731,8 @@ private fun PhoneStorageView(
                     fontSize = 12.sp
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    androidx.compose.material3.Button(onClick = onRequestPermission) {
-                        Text("Grant Phone Storage Access", fontSize = 11.sp)
-                    }
-                    OutlinedButton(onClick = onOpenSaf) {
-                        Text("Open Phone Folder (SAF)", fontSize = 11.sp)
-                    }
+                    AeroButton(text = "Grant Phone Storage Access", onClick = onRequestPermission)
+                    AeroOutlinedButton(text = "Open Phone Folder (SAF)", onClick = onOpenSaf)
                 }
             }
         }
@@ -751,9 +747,7 @@ private fun PhoneStorageView(
                     color = palette.amber,
                     fontSize = 11.sp
                 )
-                OutlinedButton(onClick = onOpenSaf) {
-                    Text("Open Phone Folder (SAF)", fontSize = 11.sp)
-                }
+                AeroOutlinedButton(text = "Open Phone Folder (SAF)", onClick = onOpenSaf)
             }
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -1003,7 +997,7 @@ private fun ThisPcPropertiesDialog(
                         KeyValueRow("Device", "${p.manufacturer} ${p.deviceModel}")
                         KeyValueRow("OS", "Android ${p.androidRelease} (SDK ${p.androidSdkInt})")
                         KeyValueRow("ABIs", p.supportedAbis.joinToString(", "))
-                        KeyValueRow("RAM", "${p.availableRamMb} / ${p.totalRamMb} MB free (cap ${p.ramCapMb} MB / ${p.ramCapPercent}%)")
+                        KeyValueRow("RAM", "${StorageFormatter.formatMb(p.availableRamMb)} / ${StorageFormatter.formatMb(p.totalRamMb)} free (cap ${StorageFormatter.formatMb(p.ramCapMb)} / ${p.ramCapPercent}%)")
                         KeyValueRow("GPU", "${p.gpuRenderer} (${p.gpuFamily.name})")
                         KeyValueRow("Driver Pack", p.driverPackId, monospaceValue = true)
                         KeyValueRow("Backend", p.recommendedBackend.name, monospaceValue = true)
@@ -1011,9 +1005,7 @@ private fun ThisPcPropertiesDialog(
                         KeyValueRow("Privilege Mode", p.privilegeMode.name)
                         KeyValueRow("Root Diagnostic", state.privilegeSnapshot?.statusDetail ?: p.rootGrantVerified.toString())
                     }
-                    OutlinedButton(onClick = onRecheckRoot) {
-                        Text("Re-check Root", fontSize = 11.sp)
-                    }
+                    AeroOutlinedButton(text = "Re-check Root", onClick = onRecheckRoot)
                 }
             }
         },

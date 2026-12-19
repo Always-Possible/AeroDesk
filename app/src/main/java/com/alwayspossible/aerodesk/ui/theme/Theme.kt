@@ -2,6 +2,8 @@
 
 package com.alwayspossible.aerodesk.ui.theme
 
+import android.graphics.Typeface
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -17,6 +19,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.alwayspossible.aerodesk.state.PersonalizationState
 import com.alwayspossible.aerodesk.state.ThemeMode
+import java.io.File
+
+private fun loadSafeSystemTypeface(fontPaths: List<String>, fallback: Typeface): Typeface {
+    for (path in fontPaths) {
+        val file = File(path)
+        if (file.exists() && file.canRead()) {
+            val loaded = runCatching { Typeface.createFromFile(file) }.getOrNull()
+            if (loaded != null) return loaded
+        }
+    }
+    return fallback
+}
+
+val AeroSansFamily: FontFamily = FontFamily(
+    loadSafeSystemTypeface(
+        listOf("/system/fonts/Roboto-Regular.ttf", "/system/fonts/NotoSans-Regular.ttf"),
+        Typeface.create("sans-serif", Typeface.NORMAL)
+    )
+)
+
+val AeroMonoFamily: FontFamily = FontFamily(
+    loadSafeSystemTypeface(
+        listOf("/system/fonts/DroidSansMono.ttf", "/system/fonts/RobotoMono-Regular.ttf"),
+        Typeface.create("monospace", Typeface.NORMAL)
+    )
+)
 
 @Immutable
 data class AeroPalette(
@@ -49,7 +77,6 @@ object AeroColors {
     val DriveBlue = Color(0xFF2563EB)
     val DriveRed = Color(0xFFDC2626)
 
-    // Compat constants used by shared badges/screens
     val AccentCyan = Color(0xFF38BDF8)
     val AccentCyanSoft = Color(0xFF7DD3FC)
     val TextPrimary = Color(0xFFF3F3F3)
@@ -73,17 +100,17 @@ fun buildAeroPalette(personalization: PersonalizationState): AeroPalette {
             accent = accent,
             accentSoft = accentSoft,
             desktopFallback = Color(0xFF0D1117),
-            taskbarBg = Color(0xF018181B),
+            taskbarBg = Color(0xF518181B),
             taskbarBorder = Color(0x2EFFFFFF),
-            windowBg = Color(0xF51E1E22),
-            titleBarBg = Color(0xFF1A1A1E),
+            windowBg = Color(0xFF1C1C20),
+            titleBarBg = Color(0xFF17171B),
             titleBarFocusedBg = Color(0xFF222228),
-            sidebarBg = Color(0xFF18181B),
-            cardBg = Color(0xFF26262B),
-            flyoutBg = Color(0xF5202024),
-            border = Color(0x26FFFFFF),
-            borderFocused = accent.copy(alpha = 0.75f),
-            hoverBg = Color(0x18FFFFFF),
+            sidebarBg = Color(0xFF16161A),
+            cardBg = Color(0xFF25252B),
+            flyoutBg = Color(0xFA1E1E24),
+            border = Color(0x2AFFFFFF),
+            borderFocused = accent.copy(alpha = 0.80f),
+            hoverBg = Color(0x1CFFFFFF),
             textPrimary = Color(0xFFF3F3F3),
             textSecondary = Color(0xFFA1A1AA),
             green = Color(0xFF34D399),
@@ -96,14 +123,14 @@ fun buildAeroPalette(personalization: PersonalizationState): AeroPalette {
             accent = accent,
             accentSoft = accentSoft,
             desktopFallback = Color(0xFFE2E8F0),
-            taskbarBg = Color(0xF0F1F5F9),
+            taskbarBg = Color(0xF5F1F5F9),
             taskbarBorder = Color(0x220F172A),
-            windowBg = Color(0xF7F8FAFC),
-            titleBarBg = Color(0xFFEFF2F6),
+            windowBg = Color(0xFFF3F3F3),
+            titleBarBg = Color(0xFFE9EDF2),
             titleBarFocusedBg = Color(0xFFFFFFFF),
-            sidebarBg = Color(0xFFF1F5F9),
+            sidebarBg = Color(0xFFECEFF4),
             cardBg = Color(0xFFFFFFFF),
-            flyoutBg = Color(0xF7F3F4F6),
+            flyoutBg = Color(0xFAF3F4F6),
             border = Color(0x240F172A),
             borderFocused = accent.copy(alpha = 0.85f),
             hoverBg = Color(0x120F172A),
@@ -118,43 +145,43 @@ fun buildAeroPalette(personalization: PersonalizationState): AeroPalette {
 
 val AeroDeskTypography = Typography(
     headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = AeroSansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 18.sp,
         lineHeight = 22.sp
     ),
     titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = AeroSansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 18.sp
     ),
     titleSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = AeroSansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 13.sp,
         lineHeight = 17.sp
     ),
     bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = AeroSansFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 13.sp,
         lineHeight = 17.sp
     ),
     bodySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = AeroSansFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp
     ),
     labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = AeroSansFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.sp
     ),
     labelSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = AeroSansFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 10.sp,
         lineHeight = 13.sp
@@ -197,7 +224,10 @@ fun AeroDeskTheme(
         )
     }
 
-    CompositionLocalProvider(LocalAeroPalette provides palette) {
+    CompositionLocalProvider(
+        LocalAeroPalette provides palette,
+        LocalTextStyle provides TextStyle(fontFamily = AeroSansFamily, color = palette.textPrimary)
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = AeroDeskTypography,

@@ -20,13 +20,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.ListAlt
 import androidx.compose.material.icons.rounded.MiscellaneousServices
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -37,17 +35,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alwayspossible.aerodesk.state.AeroDeskController
 import com.alwayspossible.aerodesk.state.AeroDeskUiState
 import com.alwayspossible.aerodesk.state.TaskManagerTab
+import com.alwayspossible.aerodesk.ui.components.AeroOutlinedButton
 import com.alwayspossible.aerodesk.ui.components.GlassCard
 import com.alwayspossible.aerodesk.ui.components.KeyValueRow
 import com.alwayspossible.aerodesk.ui.components.StatusPill
+import com.alwayspossible.aerodesk.ui.theme.AeroMonoFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
+import com.alwayspossible.aerodesk.workspace.StorageFormatter
 
 @Composable
 fun TaskManagerScreen(
@@ -145,10 +145,10 @@ fun TaskManagerScreen(
                                         fontSize = 10.sp
                                     )
                                 }
-                                OutlinedButton(onClick = { controller.closeWindow(win.id) }) {
-                                    Icon(Icons.Rounded.Close, null, modifier = Modifier.size(13.dp))
-                                    Text(" End task", fontSize = 11.sp)
-                                }
+                                AeroOutlinedButton(
+                                    text = "End task",
+                                    onClick = { controller.closeWindow(win.id) }
+                                )
                             }
                         }
                     }
@@ -168,10 +168,10 @@ fun TaskManagerScreen(
                         ) {
                             Text("Memory (RAM)", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = if (t != null) "$usedMb / ${t.totalRamMb} MB" else "--",
+                                text = if (t != null) "${StorageFormatter.formatMb(usedMb)} / ${StorageFormatter.formatMb(t.totalRamMb)}" else "--",
                                 color = palette.accent,
                                 fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = AeroMonoFamily
                             )
                         }
 
@@ -214,7 +214,7 @@ fun TaskManagerScreen(
                         }
 
                         if (p != null) {
-                            KeyValueRow("Runtime Soft Cap", "${p.ramCapMb} MB (${p.ramCapPercent}%)")
+                            KeyValueRow("Runtime Soft Cap", "${StorageFormatter.formatMb(p.ramCapMb)} (${p.ramCapPercent}%)")
                         }
                     }
 
@@ -224,7 +224,7 @@ fun TaskManagerScreen(
                             val storageRatio = if (t.totalStorageMb > 0L) {
                                 (t.totalStorageMb - t.freeStorageMb).toFloat() / t.totalStorageMb.toFloat()
                             } else 0f
-                            Text("Internal Storage (${t.freeStorageMb / 1024} GB free)", color = palette.textSecondary, fontSize = 11.sp)
+                            Text("Internal Storage (${StorageFormatter.formatMb(t.freeStorageMb)} free)", color = palette.textSecondary, fontSize = 11.sp)
                             LinearProgressIndicator(
                                 progress = { storageRatio.coerceIn(0f, 1f) },
                                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),

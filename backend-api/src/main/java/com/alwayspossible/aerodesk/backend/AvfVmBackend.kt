@@ -5,7 +5,7 @@ package com.alwayspossible.aerodesk.backend
 import com.alwayspossible.aerodesk.core.profiler.DeviceProfile
 
 /**
- * Milestone 1 dormant stub for Android Virtualization Framework (AVF) Linux VM backend.
+ * Dormant stub for Android Virtualization Framework (AVF) Linux VM backend.
  * Remains dormant unless /dev/kvm, AVF system feature, and Android 16+ (API >= 36) are present.
  */
 class AvfVmBackend : RuntimeBackend {
@@ -54,15 +54,18 @@ class AvfVmBackend : RuntimeBackend {
         )
     }
 
-    override suspend fun launch(profile: DeviceProfile, command: String?): BackendLaunchResult {
-        return BackendLaunchResult(
-            launched = false,
-            message = if (supports(profile)) {
-                "AVF VM guest images are scheduled for Milestone 2."
-            } else {
-                "AVF VM backend is dormant because this device does not meet AVF prerequisites."
-            }
-        )
+    override suspend fun launch(
+        profile: DeviceProfile,
+        command: String?,
+        onOutput: (String) -> Unit
+    ): BackendLaunchResult {
+        val msg = if (supports(profile)) {
+            "AVF VM guest images are scheduled for Milestone 2."
+        } else {
+            "AVF VM backend is dormant because this device does not meet AVF prerequisites."
+        }
+        onOutput("[avf-vm] $msg")
+        return BackendLaunchResult(launched = false, message = msg)
     }
 
     override suspend fun stop(): Boolean = true

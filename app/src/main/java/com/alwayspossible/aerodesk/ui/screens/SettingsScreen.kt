@@ -27,12 +27,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -47,7 +43,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -55,6 +50,7 @@ import com.alwayspossible.aerodesk.BuildConfig
 import com.alwayspossible.aerodesk.state.AccentPreset
 import com.alwayspossible.aerodesk.state.AeroDeskController
 import com.alwayspossible.aerodesk.state.AeroDeskUiState
+import com.alwayspossible.aerodesk.state.AndroidAppLaunchMode
 import com.alwayspossible.aerodesk.state.ClockFormat
 import com.alwayspossible.aerodesk.state.DesktopIconSize
 import com.alwayspossible.aerodesk.state.ExplorerLocation
@@ -63,10 +59,15 @@ import com.alwayspossible.aerodesk.state.TaskbarAlignment
 import com.alwayspossible.aerodesk.state.ThemeMode
 import com.alwayspossible.aerodesk.state.WallpaperPreset
 import com.alwayspossible.aerodesk.state.WindowKind
+import com.alwayspossible.aerodesk.ui.components.AeroButton
+import com.alwayspossible.aerodesk.ui.components.AeroOutlinedButton
 import com.alwayspossible.aerodesk.ui.components.GlassCard
 import com.alwayspossible.aerodesk.ui.components.KeyValueRow
+import com.alwayspossible.aerodesk.ui.components.SlimSlider
 import com.alwayspossible.aerodesk.ui.components.StatusPill
+import com.alwayspossible.aerodesk.ui.theme.AeroMonoFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
+import com.alwayspossible.aerodesk.workspace.StorageFormatter
 import org.json.JSONObject
 
 @Composable
@@ -122,14 +123,15 @@ fun SettingsScreen(
     }
 
     Row(modifier = Modifier.fillMaxSize()) {
-        // Left Sidebar
+        // Scrollable Left Sidebar so bottom categories never clip on landscape phones
         Column(
             modifier = Modifier
-                .width(185.dp)
+                .width(182.dp)
                 .fillMaxHeight()
                 .background(palette.sidebarBg)
+                .verticalScroll(rememberScrollState())
                 .padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -138,7 +140,7 @@ fun SettingsScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(26.dp)
                         .background(palette.accent.copy(alpha = 0.2f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
@@ -155,41 +157,36 @@ fun SettingsScreen(
                 onValueChange = { controller.setSettingsSearchQuery(it) },
                 singleLine = true,
                 placeholder = { Text("Find a setting", fontSize = 11.sp) },
-                leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(15.dp)) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(14.dp)) },
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                filteredCategories.forEach { cat ->
-                    val selected = state.settingsCategory == cat
-                    Row(
+            filteredCategories.forEach { cat ->
+                val selected = state.settingsCategory == cat
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (selected) palette.accent.copy(alpha = 0.18f) else Color.Transparent)
+                        .clickable { controller.setSettingsCategory(cat) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(if (selected) palette.accent.copy(alpha = 0.18f) else Color.Transparent)
-                            .clickable { controller.setSettingsCategory(cat) }
-                            .padding(horizontal = 8.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 3.dp, height = 14.dp)
-                                .background(
-                                    if (selected) palette.accent else Color.Transparent,
-                                    RoundedCornerShape(2.dp)
-                                )
-                        )
-                        Text(
-                            text = cat.label,
-                            color = if (selected) palette.textPrimary else palette.textSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            modifier = Modifier.padding(start = 8.dp)
-                        )
-                    }
+                            .size(width = 3.dp, height = 14.dp)
+                            .background(
+                                if (selected) palette.accent else Color.Transparent,
+                                RoundedCornerShape(2.dp)
+                            )
+                    )
+                    Text(
+                        text = cat.label,
+                        color = if (selected) palette.textPrimary else palette.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
                 }
             }
         }
@@ -258,7 +255,7 @@ fun SettingsScreen(
                                 val selected = p.accentPreset == preset
                                 Surface(
                                     modifier = Modifier
-                                        .size(28.dp)
+                                        .size(26.dp)
                                         .clickable {
                                             controller.updatePersonalization { it.copy(accentPreset = preset) }
                                         },
@@ -286,9 +283,10 @@ fun SettingsScreen(
                                 )
                             }
                         }
-                        OutlinedButton(onClick = { wallpaperPicker.launch(arrayOf("image/*")) }) {
-                            Text("Browse Phone Photo...", fontSize = 11.sp)
-                        }
+                        AeroOutlinedButton(
+                            text = "Browse Phone Photo...",
+                            onClick = { wallpaperPicker.launch(arrayOf("image/*")) }
+                        )
                     }
 
                     GlassCard {
@@ -327,16 +325,85 @@ fun SettingsScreen(
                     }
                 }
                 SettingsCategory.APPS -> {
+                    val p = state.personalization
+                    val freeform = state.freeformReadiness
+
                     GlassCard {
-                        Text("Apps & Runtimes", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = "Inspect Wine, Linux Dev, and dormant AVF runtime slots plus Milestone 2 packs.",
-                            color = palette.textSecondary,
-                            fontSize = 12.sp
-                        )
-                        Button(onClick = { controller.openWindow(WindowKind.APPS_RUNTIMES) }) {
-                            Text("Open Apps & Runtimes", fontSize = 11.sp)
+                        Text("Android App Launch Mode", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AndroidAppLaunchMode.entries.forEach { mode ->
+                                ChoiceChip(
+                                    label = mode.label,
+                                    selected = p.androidAppLaunchMode == mode,
+                                    onClick = { controller.setAndroidAppLaunchMode(mode) }
+                                )
+                            }
                         }
+                        Text(
+                            text = if (freeform?.privilegeAvailable == true) {
+                                "Root/Shizuku available: PC Freeform Window uses 'am start --windowingMode 5 --bounds' when freeform flags are enabled."
+                            } else {
+                                "Unrooted / Standard sandbox: true multi-window freeform requires Root or Shizuku; falls back cleanly to ActivityOptions / Fullscreen."
+                            },
+                            color = palette.textSecondary,
+                            fontSize = 11.sp
+                        )
+                        if (state.androidLaunchNotice != null) {
+                            Text(state.androidLaunchNotice, color = palette.accent, fontSize = 11.sp)
+                        }
+                    }
+
+                    GlassCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("System Freeform Window Policy", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            StatusPill(
+                                text = if (freeform?.enableFreeformSupport == true) "Enabled" else "Off / Unverified",
+                                color = if (freeform?.enableFreeformSupport == true) palette.green else palette.amber
+                            )
+                        }
+                        SettingSwitchRow(
+                            title = "Enable Android Freeform Flags",
+                            subtitle = "Reversible toggle setting enable_freeform_support=1 & force_resizable_activities=1 (requires Root/Shizuku)",
+                            checked = freeform?.enableFreeformSupport == true && freeform.forceResizableActivities,
+                            enabled = freeform?.privilegeAvailable == true,
+                            onCheckedChange = { enabled ->
+                                controller.setFreeformPolicyEnabled(enabled)
+                            }
+                        )
+                        KeyValueRow("Policy Detail", freeform?.detail ?: "Checking...")
+                    }
+
+                    GlassCard(borderColor = palette.amber.copy(alpha = 0.45f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Experimental PC-Window (VirtualDisplay)", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            StatusPill(text = "Phase 2B / Root or Shizuku", color = palette.amber)
+                        }
+                        Text(
+                            text = "Dedicated offscreen VirtualDisplay window embedding arrives in Phase 2B. Note: DRM-protected media apps and some OEM launchers restrict VirtualDisplay capture without Root or Shizuku system permissions.",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    GlassCard {
+                        Text("Linux, Wine & Runtime Packs", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Import local .tar.gz/.zip packs, verify SHA-256, and manage Wine, Linux Dev, and dormant AVF slots.",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp
+                        )
+                        AeroButton(
+                            text = "Open Apps & Runtimes",
+                            onClick = { controller.openWindow(WindowKind.APPS_RUNTIMES) }
+                        )
                     }
                 }
                 SettingsCategory.ACCOUNTS -> {
@@ -378,7 +445,8 @@ fun SettingsScreen(
                             fontSize = 11.sp
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
+                            AeroButton(
+                                text = if (state.hasPhoneStoragePermission) "Manage Access" else "Grant Access",
                                 onClick = {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                         controller.openPhoneStorageSettings()
@@ -391,15 +459,11 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
-                            ) {
-                                Text(
-                                    text = if (state.hasPhoneStoragePermission) "Manage Access" else "Grant Access",
-                                    fontSize = 11.sp
-                                )
-                            }
-                            OutlinedButton(onClick = { controller.refreshPhoneStorageStatus() }) {
-                                Text("Re-check", fontSize = 11.sp)
-                            }
+                            )
+                            AeroOutlinedButton(
+                                text = "Re-check",
+                                onClick = { controller.refreshPhoneStorageStatus() }
+                            )
                         }
                     }
 
@@ -417,9 +481,10 @@ fun SettingsScreen(
                         }
                         KeyValueRow("Diagnostic Detail", state.privilegeSnapshot?.statusDetail ?: "Pending...")
                         KeyValueRow("Root Binary", state.profile?.suBinaryPath ?: "Not visible in sandbox")
-                        OutlinedButton(onClick = { controller.recheckPrivilege() }) {
-                            Text("Re-check Root", fontSize = 11.sp)
-                        }
+                        AeroOutlinedButton(
+                            text = "Re-check Root",
+                            onClick = { controller.recheckPrivilege() }
+                        )
                     }
 
                     GlassCard {
@@ -444,7 +509,7 @@ fun SettingsScreen(
                             },
                             color = palette.textSecondary,
                             fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = AeroMonoFamily
                         )
                     }
                 }
@@ -458,19 +523,21 @@ fun SettingsScreen(
                             onCheckedChange = { controller.setForceUnrootedTestMode(it) }
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { controller.resetWindowLayout() }) {
-                                Text("Reset Window Layout", fontSize = 11.sp)
-                            }
-                            OutlinedButton(onClick = { controller.runHostBridgeRpcTest("telemetry.get", JSONObject()) }) {
-                                Text("Test RPC telemetry.get", fontSize = 11.sp)
-                            }
+                            AeroOutlinedButton(
+                                text = "Reset Window Layout",
+                                onClick = { controller.resetWindowLayout() }
+                            )
+                            AeroOutlinedButton(
+                                text = "Test RPC telemetry.get",
+                                onClick = { controller.runHostBridgeRpcTest("telemetry.get", JSONObject()) }
+                            )
                         }
                         if (state.hostBridgeLog.isNotEmpty()) {
                             Text(
                                 text = state.hostBridgeLog.takeLast(5).joinToString("\n"),
                                 color = palette.accent,
                                 fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = AeroMonoFamily
                             )
                         }
                     }
@@ -495,7 +562,7 @@ private fun SystemSettingsPane(
             color = palette.textSecondary,
             fontSize = 12.sp
         )
-        Slider(
+        SlimSlider(
             value = state.personalization.brightnessPreview,
             onValueChange = { valNext ->
                 controller.updatePersonalization { it.copy(brightnessPreview = valNext) }
@@ -509,16 +576,17 @@ private fun SystemSettingsPane(
         val t = state.telemetry
         KeyValueRow(
             "Internal Storage",
-            t?.let { "${it.freeStorageMb / 1024} GB free of ${it.totalStorageMb / 1024} GB" } ?: "--"
+            t?.let { "${StorageFormatter.formatMb(it.freeStorageMb)} free of ${StorageFormatter.formatMb(it.totalStorageMb)}" } ?: "--"
         )
         KeyValueRow(
             "Battery",
             t?.let { "${it.batteryPercent}% (${if (it.isCharging) "Charging" else "Discharging"})" } ?: "--"
         )
         KeyValueRow("Thermal State", t?.thermalStatus ?: "UNKNOWN")
-        OutlinedButton(onClick = { controller.openWindow(WindowKind.EXPLORER, explorerTarget = ExplorerLocation.THIS_PC) }) {
-            Text("View Drives in This PC", fontSize = 11.sp)
-        }
+        AeroOutlinedButton(
+            text = "View Drives in This PC",
+            onClick = { controller.openWindow(WindowKind.EXPLORER, explorerTarget = ExplorerLocation.THIS_PC) }
+        )
     }
 
     GlassCard {
@@ -527,17 +595,19 @@ private fun SystemSettingsPane(
             KeyValueRow("Device", "${p.manufacturer} ${p.deviceModel}")
             KeyValueRow("Android", "${p.androidRelease} (SDK ${p.androidSdkInt})")
             KeyValueRow("GPU / Pack", "${p.gpuRenderer} -> ${p.driverPackId}")
-            KeyValueRow("RAM Soft Cap", "${p.ramCapMb} MB (${p.ramCapPercent}%)")
+            KeyValueRow("RAM Soft Cap", "${StorageFormatter.formatMb(p.ramCapMb)} (${p.ramCapPercent}%)")
             KeyValueRow("Recommended Backend", p.recommendedBackend.name, monospaceValue = true)
         }
         KeyValueRow("AeroDesk Version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", monospaceValue = true)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { controller.openWindow(WindowKind.ABOUT) }) {
-                Text("About AeroDesk", fontSize = 11.sp)
-            }
-            OutlinedButton(onClick = { controller.refreshProfile() }) {
-                Text("Refresh Hardware", fontSize = 11.sp)
-            }
+            AeroButton(
+                text = "About AeroDesk",
+                onClick = { controller.openWindow(WindowKind.ABOUT) }
+            )
+            AeroOutlinedButton(
+                text = "Refresh Hardware",
+                onClick = { controller.refreshProfile() }
+            )
         }
     }
 }
@@ -547,6 +617,7 @@ private fun SettingSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
     val palette = LocalAeroPalette.current
@@ -559,7 +630,7 @@ private fun SettingSwitchRow(
             Text(title, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, color = palette.textSecondary, fontSize = 11.sp)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }
 
@@ -572,7 +643,7 @@ private fun ChoiceChip(
     val palette = LocalAeroPalette.current
     Surface(
         modifier = Modifier.clickable(onClick = onClick),
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(5.dp),
         color = if (selected) palette.accent.copy(alpha = 0.20f) else palette.cardBg,
         border = BorderStroke(1.dp, if (selected) palette.accent else palette.border)
     ) {
@@ -581,7 +652,7 @@ private fun ChoiceChip(
             color = if (selected) palette.accent else palette.textPrimary,
             fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         )
     }
 }

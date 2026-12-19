@@ -2,11 +2,13 @@
 
 package com.alwayspossible.aerodesk.apps
 
+import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -78,11 +80,27 @@ class AndroidAppRepository(context: Context) {
         }
     }
 
-    fun launchApp(packageName: String): Result<Unit> = runCatching {
+    fun launchApp(packageName: String, boundsPx: Rect? = null): Result<Unit> = runCatching {
         val launchIntent = pm.getLaunchIntentForPackage(packageName)
             ?: error("No launchable activity found for $packageName")
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        appContext.startActivity(launchIntent)
+        if (boundsPx != null) {
+            val options = ActivityOptions.makeBasic().setLaunchBounds(boundsPx)
+            appContext.startActivity(launchIntent, options.toBundle())
+        } else {
+            appContext.startActivity(launchIntent)
+        }
+    }
+
+    fun computeCenteredWindowBoundsPx(): Rect {
+        val dm = appContext.resources.displayMetrics
+        val w = dm.widthPixels
+        val h = dm.heightPixels
+        val left = (w * 0.12f).toInt()
+        val right = (w * 0.88f).toInt()
+        val top = (h * 0.08f).toInt()
+        val bottom = (h * 0.86f).toInt()
+        return Rect(left, top, right.coerceAtLeast(left + 320), bottom.coerceAtLeast(top + 240))
     }
 
     fun openAppInfo(packageName: String): Result<Unit> = runCatching {

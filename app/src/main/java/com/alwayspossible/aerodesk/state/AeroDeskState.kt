@@ -4,7 +4,7 @@ package com.alwayspossible.aerodesk.state
 
 import android.content.Context
 import android.net.Uri
-import android.text.format.Formatter
+import android.provider.OpenableColumns
 import androidx.compose.ui.graphics.ImageBitmap
 import com.alwayspossible.aerodesk.apps.AndroidAppRepository
 import com.alwayspossible.aerodesk.apps.InstalledAndroidApp
@@ -19,13 +19,21 @@ import com.alwayspossible.aerodesk.hostbridge.HostBridgeClient
 import com.alwayspossible.aerodesk.hostbridge.HostBridgeDaemon
 import com.alwayspossible.aerodesk.hostbridge.TelemetryCollector
 import com.alwayspossible.aerodesk.hostbridge.TelemetrySnapshot
+import com.alwayspossible.aerodesk.manifests.PackInstallState
 import com.alwayspossible.aerodesk.manifests.PackManager
 import com.alwayspossible.aerodesk.manifests.PackManifest
+import com.alwayspossible.aerodesk.manifests.PackProgress
+import com.alwayspossible.aerodesk.manifests.RuntimePack
+import com.alwayspossible.aerodesk.privilege.FreeformPolicyHelper
+import com.alwayspossible.aerodesk.privilege.FreeformReadiness
+import com.alwayspossible.aerodesk.privilege.PrivilegeKind
 import com.alwayspossible.aerodesk.privilege.PrivilegeManager
 import com.alwayspossible.aerodesk.privilege.PrivilegeSnapshot
+import com.alwayspossible.aerodesk.privilege.StandardProvider
 import com.alwayspossible.aerodesk.ui.components.DesktopGlyph
 import com.alwayspossible.aerodesk.workspace.PhoneStorageManager
 import com.alwayspossible.aerodesk.workspace.SafEntry
+import com.alwayspossible.aerodesk.workspace.StorageFormatter
 import com.alwayspossible.aerodesk.workspace.WorkspaceEntry
 import com.alwayspossible.aerodesk.workspace.WorkspaceFs
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +51,8 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class WindowKind(val defaultTitle: String, val glyph: DesktopGlyph) {
     EXPLORER("File Explorer", DesktopGlyph.FILE_EXPLORER),
@@ -144,6 +154,7 @@ data class ClipboardItem(
 data class BackendCardState(
     val backend: RuntimeBackend,
     val supported: Boolean,
+    val running: Boolean = false,
     val prepareResult: BackendPrepareResult? = null,
     val lastLaunchMessage: String? = null
 )
@@ -161,6 +172,8 @@ data class AeroDeskUiState(
     val isProfiling: Boolean = true,
     val profile: DeviceProfile? = null,
     val privilegeSnapshot: PrivilegeSnapshot? = null,
+    val freeformReadiness: FreeformReadiness? = null,
+    val androidLaunchNotice: String? = null,
     val forceUnrootedTestMode: Boolean = false,
     val telemetry: TelemetrySnapshot? = null,
     val ramHistory: List<Float> = emptyList(),
@@ -172,8 +185,12 @@ data class AeroDeskUiState(
     val hostBridgeLog: List<String> = emptyList(),
     val phantomProcessGuide: String = "",
     val backendCards: List<BackendCardState> = emptyList(),
+    val backendLogs: List<String> = emptyList(),
     val packManifest: PackManifest? = null,
     val manifestError: String? = null,
+    val packStates: Map<String, PackInstallState> = emptyMap(),
+    val packProgress: Map<String, PackProgress> = emptyMap(),
+    val packStatusMessages: Map<String, String> = emptyMap(),
     // Android Apps Launcher
     val androidApps: List<InstalledAndroidApp> = emptyList(),
     val androidAppsLoading: Boolean = true,
@@ -231,7 +248,7 @@ data class AeroDeskUiState(
     val taskManagerTab: TaskManagerTab = TaskManagerTab.PROCESSES,
     // Terminal
     val terminalLines: List<String> = listOf(
-        "AeroDesk Terminal [Version 1.0]",
+        "AeroDesk Terminal [Version 2.0-Phase2A]",
         "Powered by Always Possible. Type 'help' for built-in commands.",
         ""
     ),
@@ -252,15 +269,20 @@ class AeroDeskController(
     private val androidAppsRepo = AndroidAppRepository(appContext)
     private val profiler = CapabilityProfiler(appContext)
     private val privilegeManager = PrivilegeManager(appContext)
+    private val freeformHelper = FreeformPolicyHelper(privilegeManager)
     private val hostBridgeDaemon = HostBridgeDaemon(appContext)
     private val hostBridgeClient = HostBridgeClient(
         socketFile = hostBridgeDaemon.socketFile,
         sessionTokenHex = hostBridgeDaemon.sessionTokenHex
     )
-    private val packManager = PackManager()
+    val packManager = PackManager()
+    private val packCancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+
     private val backends: List<RuntimeBackend> = listOf(
-        WineBackend(),
-        LinuxDevBackend(),
+        WineBackend(appContext),
+        LinuxDevBackend(appContext) {
+            _uiState.value.privilegeSnapshot?.activeProvider ?: StandardProvider()
+        },
         AvfVmBackend()
     )
 
@@ -298,7 +320,7 @@ class AeroDeskController(
         }
     }
 
-    // Android Apps Launcher
+    // Android Apps Launcher & Freeform Mode
     fun refreshAndroidApps() {
         scope.launch {
             val apps = androidAppsRepo.loadLaunchableApps()
@@ -310,8 +332,74 @@ class AeroDeskController(
         return androidAppsRepo.loadIcon(packageName)
     }
 
-    fun launchAndroidApp(packageName: String) {
+    fun setAndroidAppLaunchMode(mode: AndroidAppLaunchMode) {
+        updatePersonalization { it.copy(androidAppLaunchMode = mode) }
+    }
+
+    fun setFreeformPolicyEnabled(enabled: Boolean) {
+        scope.launch {
+            val forceUnrooted = _uiState.value.forceUnrootedTestMode
+            val res = freeformHelper.setFreeformEnabled(enabled, forceUnrooted)
+            res.onSuccess { readiness ->
+                _uiState.update {
+                    it.copy(
+                        freeformReadiness = readiness,
+                        androidLaunchNotice = "System freeform settings updated (${readiness.detail})."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(androidLaunchNotice = err.message ?: "Could not update freeform flags.")
+                }
+            }
+        }
+    }
+
+    fun launchAndroidApp(packageName: String, activityName: String? = null) {
+        val state = _uiState.value
+        val mode = state.personalization.androidAppLaunchMode
+        val activeKind = state.privilegeSnapshot?.activeProvider?.kind ?: PrivilegeKind.STANDARD
+
+        if (mode == AndroidAppLaunchMode.PC_FREEFORM) {
+            val bounds = androidAppsRepo.computeCenteredWindowBoundsPx()
+            if (activeKind != PrivilegeKind.STANDARD) {
+                scope.launch {
+                    val res = freeformHelper.launchPackageFreeform(
+                        packageName = packageName,
+                        activityName = activityName,
+                        left = bounds.left,
+                        top = bounds.top,
+                        right = bounds.right,
+                        bottom = bounds.bottom,
+                        forceUnrootedTestMode = state.forceUnrootedTestMode
+                    )
+                    if (res.exitCode == 0) {
+                        _uiState.update {
+                            it.copy(androidLaunchNotice = "Launched $packageName in PC Freeform Window via ${activeKind.name}.")
+                        }
+                        dismissOverlays()
+                    } else {
+                        // Public ActivityOptions fallback
+                        androidAppsRepo.launchApp(packageName, bounds)
+                        _uiState.update {
+                            it.copy(androidLaunchNotice = "Freeform shell fallback (${res.stderr.ifBlank { "exit ${res.exitCode}" }}); launched via ActivityOptions.")
+                        }
+                        dismissOverlays()
+                    }
+                }
+                return
+            } else {
+                androidAppsRepo.launchApp(packageName, bounds)
+                _uiState.update {
+                    it.copy(androidLaunchNotice = "True PC Freeform requires Root or Shizuku; launched $packageName with ActivityOptions fallback.")
+                }
+                dismissOverlays()
+                return
+            }
+        }
+
         androidAppsRepo.launchApp(packageName).onSuccess {
+            _uiState.update { it.copy(androidLaunchNotice = null) }
             dismissOverlays()
         }
     }
@@ -425,12 +513,12 @@ class AeroDeskController(
     ): List<AeroNotification> {
         val list = mutableListOf<AeroNotification>()
         val freeMb = telemetry?.freeStorageMb ?: profile?.freeInternalStorageMb ?: Long.MAX_VALUE
-        if (freeMb in 0L until LOW_STORAGE_THRESHOLD_MB) {
+        if (freeMb in 0L until StorageFormatter.LOW_STORAGE_THRESHOLD_MB) {
             list.add(
                 AeroNotification(
                     id = "low-storage",
                     title = "Low Internal Storage",
-                    detail = "Only ${"%.1f".format(freeMb / 1024f)} GB free on internal storage (< 20 GB).",
+                    detail = "Only ${StorageFormatter.formatMb(freeMb)} free on internal storage (< 20.0 GiB).",
                     severity = NotificationSeverity.WARNING
                 )
             )
@@ -465,13 +553,143 @@ class AeroDeskController(
             }.mapCatching { raw ->
                 packManager.parseManifest(raw)
             }.onSuccess { manifest ->
-                _uiState.update { it.copy(packManifest = manifest, manifestError = null) }
+                val stateMap = manifest.packs.associate { p ->
+                    p.id to packManager.getPackState(appContext, p.id)
+                }
+                _uiState.update {
+                    it.copy(
+                        packManifest = manifest,
+                        manifestError = null,
+                        packStates = stateMap
+                    )
+                }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(manifestError = err.message ?: "Failed to load packs.json")
                 }
             }
         }
+    }
+
+    fun refreshPackStates() {
+        val manifest = _uiState.value.packManifest ?: return
+        val updated = manifest.packs.associate { p ->
+            p.id to packManager.getPackState(appContext, p.id)
+        }
+        _uiState.update { it.copy(packStates = updated) }
+    }
+
+    fun downloadAndVerifyPack(pack: RuntimePack) {
+        val cancelFlag = AtomicBoolean(false)
+        packCancelFlags[pack.id] = cancelFlag
+        scope.launch {
+            _uiState.update {
+                it.copy(
+                    packStatusMessages = it.packStatusMessages + (pack.id to "Checking storage & manifest...")
+                )
+            }
+            val dl = packManager.downloadPack(
+                context = appContext,
+                pack = pack,
+                isCancelled = { cancelFlag.get() },
+                onProgress = { progress ->
+                    _uiState.update { s ->
+                        s.copy(packProgress = s.packProgress + (pack.id to progress))
+                    }
+                }
+            )
+            if (dl.success) {
+                val install = packManager.installDownloadedPack(
+                    context = appContext,
+                    pack = pack,
+                    onProgress = { progress ->
+                        _uiState.update { s ->
+                            s.copy(packProgress = s.packProgress + (pack.id to progress))
+                        }
+                    }
+                )
+                _uiState.update { s ->
+                    s.copy(
+                        packStatusMessages = s.packStatusMessages + (pack.id to install.message),
+                        packProgress = s.packProgress - pack.id
+                    )
+                }
+            } else {
+                _uiState.update { s ->
+                    s.copy(
+                        packStatusMessages = s.packStatusMessages + (pack.id to dl.message),
+                        packProgress = s.packProgress - pack.id
+                    )
+                }
+            }
+            packCancelFlags.remove(pack.id)
+            refreshPackStates()
+            refreshBackendCardsOnly()
+        }
+    }
+
+    fun cancelPackDownload(packId: String) {
+        packCancelFlags[packId]?.set(true)
+    }
+
+    fun importLocalPackArchive(pack: RuntimePack, uri: Uri, optionalSha256: String? = null) {
+        scope.launch {
+            val fileName = resolveDisplayName(uri)
+            _uiState.update {
+                it.copy(
+                    packStatusMessages = it.packStatusMessages + (pack.id to "Importing '$fileName'...")
+                )
+            }
+            val res = packManager.importLocalPack(
+                context = appContext,
+                inputStreamFactory = { appContext.contentResolver.openInputStream(uri) },
+                originalFileName = fileName,
+                pack = pack,
+                expectedSha256Override = optionalSha256,
+                onProgress = { progress ->
+                    _uiState.update { s ->
+                        s.copy(packProgress = s.packProgress + (pack.id to progress))
+                    }
+                }
+            )
+            _uiState.update { s ->
+                s.copy(
+                    packStatusMessages = s.packStatusMessages + (pack.id to res.message),
+                    packProgress = s.packProgress - pack.id
+                )
+            }
+            refreshPackStates()
+            refreshBackendCardsOnly()
+        }
+    }
+
+    fun deletePack(packId: String) {
+        scope.launch(Dispatchers.IO) {
+            packManager.deletePack(appContext, packId)
+            _uiState.update { s ->
+                s.copy(
+                    packStatusMessages = s.packStatusMessages + (packId to "Deleted pack and staging archives.")
+                )
+            }
+            refreshPackStates()
+            refreshBackendCardsOnly()
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val name = cursor.getString(idx)
+                            if (!name.isNullOrBlank()) return name
+                        }
+                    }
+                }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "pack.tar.gz"
     }
 
     fun refreshProfile() {
@@ -487,12 +705,14 @@ class AeroDeskController(
                 shizukuAvailable = snapshot.shizukuStatus.granted,
                 forceUnrootedTestMode = forceUnrooted
             )
+            val freeform = freeformHelper.readSettings(forceUnrooted)
 
             val cards = backends.map { backend ->
                 val supported = backend.supports(profile)
                 val prepared = runCatching { backend.prepare(profile) }.getOrNull()
                 BackendCardState(
                     backend = backend,
+                    running = backend.isRunning(),
                     supported = supported,
                     prepareResult = prepared
                 )
@@ -503,10 +723,29 @@ class AeroDeskController(
                     isProfiling = false,
                     profile = profile,
                     privilegeSnapshot = snapshot,
+                    freeformReadiness = freeform,
                     backendCards = cards,
                     notifications = buildNotifications(profile, state.telemetry)
                 )
             }
+        }
+    }
+
+    private fun refreshBackendCardsOnly() {
+        val profile = _uiState.value.profile ?: return
+        scope.launch {
+            val cards = backends.map { backend ->
+                val prev = _uiState.value.backendCards.firstOrNull { it.backend.id == backend.id }
+                val prepared = runCatching { backend.prepare(profile) }.getOrNull()
+                BackendCardState(
+                    backend = backend,
+                    supported = backend.supports(profile),
+                    running = backend.isRunning(),
+                    prepareResult = prepared,
+                    lastLaunchMessage = prev?.lastLaunchMessage
+                )
+            }
+            _uiState.update { it.copy(backendCards = cards) }
         }
     }
 
@@ -1263,7 +1502,7 @@ class AeroDeskController(
         }
         if (loc != ExplorerLocation.Z_DRIVE) {
             val content = workspaceFs.readText(entry.relativePath)
-                .getOrElse { "Binary or unreadable file (${entry.sizeBytes} bytes)." }
+                .getOrElse { "Binary or unreadable file (${formatBytes(entry.sizeBytes)})." }
             _uiState.update {
                 it.copy(
                     explorerPreviewFileTitle = entry.name,
@@ -1331,7 +1570,7 @@ class AeroDeskController(
 
         if (clip.isPhoneStorage != isDestPhone) {
             _uiState.update {
-                it.copy(explorerStatusMessage = "Cross-drive paste between C: and D: is not enabled in Milestone 1.")
+                it.copy(explorerStatusMessage = "Cross-drive paste between C: and D: is not enabled in Phase 2A.")
             }
             return
         }
@@ -1412,30 +1651,46 @@ class AeroDeskController(
     }
 
     fun prepareBackend(backendId: String) {
+        refreshBackendCardsOnly()
+    }
+
+    fun launchBackend(backendId: String, command: String? = null) {
         val profile = _uiState.value.profile ?: return
+        val backend = backends.firstOrNull { it.id == backendId } ?: return
         scope.launch {
-            val updated = _uiState.value.backendCards.map { card ->
-                if (card.backend.id == backendId) {
-                    card.copy(prepareResult = card.backend.prepare(profile))
-                } else {
-                    card
-                }
+            appendBackendLog("Launching ${backend.displayName}...")
+            val launchResult = backend.launch(profile, command) { line ->
+                appendBackendLog(line)
             }
-            _uiState.update { it.copy(backendCards = updated) }
+            _uiState.update { state ->
+                val updatedCards = state.backendCards.map { card ->
+                    if (card.backend.id == backendId) {
+                        card.copy(
+                            running = backend.isRunning(),
+                            lastLaunchMessage = launchResult.message
+                        )
+                    } else {
+                        card
+                    }
+                }
+                state.copy(backendCards = updatedCards)
+            }
+            refreshBackendCardsOnly()
         }
     }
 
-    fun launchBackendStub(backendId: String) {
-        val profile = _uiState.value.profile ?: return
+    fun stopBackend(backendId: String) {
+        val backend = backends.firstOrNull { it.id == backendId } ?: return
         scope.launch {
-            val updated = _uiState.value.backendCards.map { card ->
-                if (card.backend.id == backendId) {
-                    card.copy(lastLaunchMessage = card.backend.launch(profile).message)
-                } else {
-                    card
-                }
-            }
-            _uiState.update { it.copy(backendCards = updated) }
+            backend.stop()
+            appendBackendLog("Stopped ${backend.displayName}.")
+            refreshBackendCardsOnly()
+        }
+    }
+
+    private fun appendBackendLog(line: String) {
+        _uiState.update { state ->
+            state.copy(backendLogs = (state.backendLogs + line).takeLast(120))
         }
     }
 
@@ -1464,20 +1719,20 @@ class AeroDeskController(
         val outputLines: List<String> = when (cmd) {
             "help" -> listOf(
                 "Built-in commands:",
-                "  help       Show this command list",
-                "  sysinfo    Hardware, GPU, RAM, storage & backend summary",
-                "  pwd / ls   Current workspace path / list directory",
-                "  cd <dir>   Change workspace directory (Desktop, Documents, ..)",
-                "  mkdir <d>  Create folder in current workspace directory",
-                "  cat <f>    Print text file contents",
-                "  rm <name>  Move workspace item to Recycle Bin",
-                "  ps         List active AeroDesk windows & Host Bridge",
-                "  rootcheck  Run non-crashing root / privilege diagnostic",
-                "  fixlimits  Show Android 12+ Phantom Process Killer commands",
-                "  packs      List Milestone 2 runtime pack manifests",
-                "  whoami     Active user & privilege mode",
-                "  date       Current system date & time",
-                "  clear      Clear console output"
+                "  help              Show this command list",
+                "  sysinfo           Hardware, GPU, RAM, storage & backend summary",
+                "  pwd / ls          Current workspace path / list directory",
+                "  cd <dir>          Change workspace directory (Desktop, Documents, ..)",
+                "  mkdir <dir>       Create folder in current workspace directory",
+                "  cat <file>        Print text file contents",
+                "  rm <name>         Move workspace item to Recycle Bin",
+                "  ps                List active AeroDesk windows & Host Bridge",
+                "  rootcheck         Re-check root / Shizuku status live",
+                "  fixlimits [--apply] Show or apply Phantom Process Killer fix",
+                "  packs             List runtime packs and installed status",
+                "  whoami            Active user & privilege mode",
+                "  date              Current system date & time",
+                "  clear             Clear console output"
             )
             "pwd" -> listOf("C:\\${state.terminalCwdRel.replace('/', '\\')}")
             "ls", "dir" -> {
@@ -1486,8 +1741,8 @@ class AeroDeskController(
                     listOf("(empty directory)")
                 } else {
                     entries.map { e ->
-                        val kind = if (e.isDirectory) "<DIR>" else "${e.sizeBytes} B"
-                        "${kind.padEnd(10)} ${e.name}"
+                        val kind = if (e.isDirectory) "<DIR>" else formatBytes(e.sizeBytes)
+                        "${kind.padEnd(11)} ${e.name}"
                     }
                 }
             }
@@ -1566,8 +1821,8 @@ class AeroDeskController(
                     listOf(
                         "Device:      ${p.manufacturer} ${p.deviceModel}",
                         "Android:     ${p.androidRelease} (SDK ${p.androidSdkInt})",
-                        "Memory:      ${p.availableRamMb} / ${p.totalRamMb} MB free (cap ${p.ramCapMb} MB / ${p.ramCapPercent}%)",
-                        "Storage:     ${p.freeInternalStorageMb} / ${p.totalInternalStorageMb} MB free",
+                        "Memory:      ${StorageFormatter.formatMb(p.availableRamMb)} / ${StorageFormatter.formatMb(p.totalRamMb)} free (cap ${StorageFormatter.formatMb(p.ramCapMb)} / ${p.ramCapPercent}%)",
+                        "Storage:     ${StorageFormatter.formatMb(p.freeInternalStorageMb)} / ${StorageFormatter.formatMb(p.totalInternalStorageMb)} free",
                         "GPU:         ${p.gpuRenderer} (${p.gpuFamily.name})",
                         "Driver Pack: ${p.driverPackId}",
                         "Privilege:   ${p.privilegeMode.name}",
@@ -1577,21 +1832,50 @@ class AeroDeskController(
                 }
             }
             "rootcheck" -> {
-                recheckPrivilege()
-                listOf(
-                    "Privilege check triggered.",
-                    "Current detail: ${state.privilegeSnapshot?.statusDetail ?: "evaluating..."}"
-                )
+                scope.launch {
+                    val snap = privilegeManager.recheckPrivilege(_uiState.value.forceUnrootedTestMode)
+                    refreshProfile()
+                    _uiState.update { s ->
+                        s.copy(
+                            terminalLines = (s.terminalLines + listOf(
+                                "[rootcheck] active=${snap.activeProvider.kind.name}",
+                                "[rootcheck] ${snap.statusDetail}",
+                                ""
+                            )).takeLast(250)
+                        )
+                    }
+                }
+                listOf("Checking root & Shizuku privileges...")
             }
-            "fixlimits" -> state.phantomProcessGuide.ifEmpty {
-                "adb shell \"/system/bin/device_config put activity_manager max_phantom_processes 2147483647\""
-            }.lines()
+            "fixlimits" -> {
+                if (args.firstOrNull() == "--apply") {
+                    scope.launch {
+                        val res = freeformHelper.applyPhantomProcessFix(_uiState.value.forceUnrootedTestMode)
+                        val msg = if (res.exitCode == 0) {
+                            "[fixlimits] Applied max_phantom_processes=2147483647 successfully."
+                        } else {
+                            "[fixlimits] ${res.stderr.ifBlank { "Requires Root, Shizuku, or ADB." }}"
+                        }
+                        _uiState.update { s ->
+                            s.copy(terminalLines = (s.terminalLines + msg + "").takeLast(250))
+                        }
+                    }
+                    listOf("Applying Phantom Process Killer fix...")
+                } else {
+                    (state.phantomProcessGuide.ifEmpty {
+                        "adb shell \"/system/bin/device_config put activity_manager max_phantom_processes 2147483647\""
+                    } + "\nTip: run 'fixlimits --apply' if Root or Shizuku is active.").lines()
+                }
+            }
             "packs" -> {
                 val packs = state.packManifest?.packs.orEmpty()
                 if (packs.isEmpty()) {
                     listOf("No runtime packs loaded.")
                 } else {
-                    packs.map { "${it.id} (${it.approxSizeMb} MB, sha256=${it.sha256})" }
+                    packs.map { p ->
+                        val st = state.packStates[p.id] ?: PackInstallState.NOT_INSTALLED
+                        "${p.id}  [$st]  ~${p.approxSizeMb} MiB  sha256=${p.sha256}"
+                    }
                 }
             }
             else -> {
@@ -1635,7 +1919,9 @@ class AeroDeskController(
         }
     }
 
-    fun formatBytes(bytes: Long): String = Formatter.formatShortFileSize(appContext, bytes)
+    fun formatBytes(bytes: Long): String = StorageFormatter.formatBytes(bytes)
+
+    fun formatMb(mb: Long): String = StorageFormatter.formatMb(mb)
 
     private fun sortEntries(entries: List<WorkspaceEntry>, mode: DesktopSortMode): List<WorkspaceEntry> {
         return when (mode) {
@@ -1648,9 +1934,5 @@ class AeroDeskController(
                     .thenBy { it.name.lowercase() }
             )
         }
-    }
-
-    companion object {
-        private const val LOW_STORAGE_THRESHOLD_MB = 20_480L // 20 GB
     }
 }

@@ -2,6 +2,8 @@
 
 package com.alwayspossible.aerodesk.manifests
 
+import java.io.File
+
 data class PackManifest(
     val schema: String,
     val packs: List<RuntimePack>
@@ -21,4 +23,30 @@ data class PackVerificationResult(
     val verified: Boolean,
     val actualSha256: String?,
     val reason: String
+)
+
+enum class PackInstallState {
+    NOT_INSTALLED,
+    DOWNLOADED,
+    INSTALLED
+}
+
+data class PackProgress(
+    val bytesRead: Long,
+    val totalBytes: Long,
+    val bytesPerSec: Long,
+    val phase: String
+)
+
+data class PackDownloadResult(
+    val success: Boolean,
+    val archiveFile: File?,
+    val message: String
+)
+
+data class PackInstallResult(
+    val success: Boolean,
+    val installDir: File?,
+    val computedSha256: String?,
+    val message: String
 )

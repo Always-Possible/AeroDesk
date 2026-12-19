@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,7 +48,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import com.alwayspossible.aerodesk.BuildConfig
 import com.alwayspossible.aerodesk.apps.InstalledAndroidApp
 import com.alwayspossible.aerodesk.state.AeroDeskUiState
+import com.alwayspossible.aerodesk.state.AndroidAppLaunchMode
 import com.alwayspossible.aerodesk.state.ExplorerLocation
 import com.alwayspossible.aerodesk.state.NotificationSeverity
 import com.alwayspossible.aerodesk.state.SettingsCategory
@@ -81,6 +82,7 @@ import com.alwayspossible.aerodesk.state.StartMenuTab
 import com.alwayspossible.aerodesk.state.ThemeMode
 import com.alwayspossible.aerodesk.state.WindowKind
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
+import com.alwayspossible.aerodesk.workspace.StorageFormatter
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -105,9 +107,10 @@ fun StartMenuOverlay(
     onLaunchApp: (WindowKind, ExplorerLocation?, SettingsCategory?) -> Unit,
     onOpenWorkspaceFolder: (String) -> Unit,
     onLoadAndroidIcon: suspend (String) -> ImageBitmap?,
-    onLaunchAndroidApp: (String) -> Unit,
+    onLaunchAndroidApp: (String, String?) -> Unit,
     onOpenAndroidAppInfo: (String) -> Unit,
     onTogglePinAndroidApp: (String) -> Unit,
+    onSetAndroidLaunchMode: (AndroidAppLaunchMode) -> Unit,
     onLock: () -> Unit,
     onRestartShell: () -> Unit,
     onExit: () -> Unit,
@@ -259,7 +262,7 @@ fun StartMenuOverlay(
                                 app = app,
                                 isPinned = app.packageName in state.personalization.pinnedAndroidPackages,
                                 onLoadIcon = onLoadAndroidIcon,
-                                onLaunch = { onLaunchAndroidApp(app.packageName) },
+                                onLaunch = { onLaunchAndroidApp(app.packageName, app.activityName) },
                                 onAppInfo = { onOpenAndroidAppInfo(app.packageName) },
                                 onTogglePin = { onTogglePinAndroidApp(app.packageName) }
                             )
@@ -271,16 +274,39 @@ fun StartMenuOverlay(
                     }
                 }
             } else if (state.startMenuTab == StartMenuTab.ANDROID_APPS) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Launch Mode: ${state.personalization.androidAppLaunchMode.label}",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp
+                    )
+                    TextButton(
+                        onClick = {
+                            val next = if (state.personalization.androidAppLaunchMode == AndroidAppLaunchMode.PC_FREEFORM) {
+                                AndroidAppLaunchMode.STANDARD_FULLSCREEN
+                            } else {
+                                AndroidAppLaunchMode.PC_FREEFORM
+                            }
+                            onSetAndroidLaunchMode(next)
+                        }
+                    ) {
+                        Text("Switch Mode", fontSize = 11.sp)
+                    }
+                }
                 if (state.androidAppsLoading) {
                     Box(
-                        modifier = Modifier.fillMaxWidth().height(230.dp),
+                        modifier = Modifier.fillMaxWidth().height(200.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text("Loading installed Android apps...", color = palette.textSecondary, fontSize = 12.sp)
                     }
                 } else if (filteredAndroidApps.isEmpty()) {
                     Box(
-                        modifier = Modifier.fillMaxWidth().height(230.dp),
+                        modifier = Modifier.fillMaxWidth().height(200.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text("No launchable Android apps found.", color = palette.textSecondary, fontSize = 12.sp)
@@ -290,7 +316,7 @@ fun StartMenuOverlay(
                         columns = GridCells.Fixed(4),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(230.dp),
+                            .height(200.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -299,7 +325,7 @@ fun StartMenuOverlay(
                                 app = app,
                                 isPinned = app.packageName in state.personalization.pinnedAndroidPackages,
                                 onLoadIcon = onLoadAndroidIcon,
-                                onLaunch = { onLaunchAndroidApp(app.packageName) },
+                                onLaunch = { onLaunchAndroidApp(app.packageName, app.activityName) },
                                 onAppInfo = { onOpenAndroidAppInfo(app.packageName) },
                                 onTogglePin = { onTogglePinAndroidApp(app.packageName) }
                             )
@@ -384,7 +410,7 @@ fun StartMenuOverlay(
                                     app = app,
                                     isPinned = true,
                                     onLoadIcon = onLoadAndroidIcon,
-                                    onLaunch = { onLaunchAndroidApp(app.packageName) },
+                                    onLaunch = { onLaunchAndroidApp(app.packageName, app.activityName) },
                                     onAppInfo = { onOpenAndroidAppInfo(app.packageName) },
                                     onTogglePin = { onTogglePinAndroidApp(app.packageName) }
                                 )
@@ -865,13 +891,13 @@ fun QuickSettingsFlyout(
                 )
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = "Display Brightness (${(state.personalization.brightnessPreview * 100).toInt()}%)",
                     color = palette.textSecondary,
                     fontSize = 11.sp
                 )
-                Slider(
+                SlimSlider(
                     value = state.personalization.brightnessPreview,
                     onValueChange = onBrightnessChange,
                     valueRange = 0.25f..1.0f
@@ -888,8 +914,12 @@ fun QuickSettingsFlyout(
                     (telemetry.totalStorageMb - telemetry.freeStorageMb).toFloat() / telemetry.totalStorageMb.toFloat()
                 } else 0f
 
-                CompactMeter("RAM", "${telemetry.totalRamMb - telemetry.availableRamMb}/${telemetry.totalRamMb} MB", ramRatio)
-                CompactMeter("Storage", "${telemetry.freeStorageMb / 1024} GB free", storageRatio)
+                CompactMeter(
+                    "RAM",
+                    "${StorageFormatter.formatMb(telemetry.totalRamMb - telemetry.availableRamMb)} / ${StorageFormatter.formatMb(telemetry.totalRamMb)}",
+                    ramRatio
+                )
+                CompactMeter("Storage", "${StorageFormatter.formatMb(telemetry.freeStorageMb)} free", storageRatio)
                 if (telemetry.batteryPercent >= 0) {
                     CompactMeter(
                         "Battery",
@@ -987,6 +1017,7 @@ fun CalendarNotificationFlyout(
     Surface(
         modifier = modifier
             .width(300.dp)
+            .heightIn(max = 315.dp)
             .padding(end = 10.dp, bottom = 50.dp),
         shape = RoundedCornerShape(10.dp),
         color = palette.flyoutBg,
@@ -994,10 +1025,12 @@ fun CalendarNotificationFlyout(
         shadowElevation = 22.dp
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Notifications", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("Notifications", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             state.notifications.forEach { n ->
                 Surface(
                     shape = RoundedCornerShape(6.dp),
@@ -1013,7 +1046,7 @@ fun CalendarNotificationFlyout(
                         }
                 ) {
                     Row(
-                        modifier = Modifier.padding(8.dp),
+                        modifier = Modifier.padding(7.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.Top
                     ) {
@@ -1022,7 +1055,7 @@ fun CalendarNotificationFlyout(
                                 imageVector = Icons.Rounded.Warning,
                                 contentDescription = null,
                                 tint = palette.amber,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                         Column {
@@ -1039,13 +1072,13 @@ fun CalendarNotificationFlyout(
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
                 listOf("Su", "Mo", "Tu", "We", "Th", "Fr", "Sa").forEach { d ->
-                    Text(d, color = palette.textSecondary, fontSize = 10.sp, modifier = Modifier.width(24.dp), textAlign = TextAlign.Center)
+                    Text(d, color = palette.textSecondary, fontSize = 10.sp, modifier = Modifier.width(22.dp), textAlign = TextAlign.Center)
                 }
             }
 
             val totalCells = firstOffset + daysInMonth
             val rows = (totalCells + 6) / 7
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 for (r in 0 until rows) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
                         for (c in 0..6) {
@@ -1054,7 +1087,7 @@ fun CalendarNotificationFlyout(
                             val isToday = dayNum == todayDay
                             Box(
                                 modifier = Modifier
-                                    .size(24.dp)
+                                    .size(21.dp)
                                     .background(
                                         if (isToday) palette.accent else Color.Transparent,
                                         CircleShape

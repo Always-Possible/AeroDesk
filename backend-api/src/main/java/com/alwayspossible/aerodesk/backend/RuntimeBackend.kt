@@ -23,7 +23,12 @@ interface RuntimeBackend {
     val description: String
 
     fun supports(profile: DeviceProfile): Boolean
+    fun isRunning(): Boolean = false
     suspend fun prepare(profile: DeviceProfile): BackendPrepareResult
-    suspend fun launch(profile: DeviceProfile, command: String? = null): BackendLaunchResult
+    suspend fun launch(
+        profile: DeviceProfile,
+        command: String? = null,
+        onOutput: (String) -> Unit = {}
+    ): BackendLaunchResult
     suspend fun stop(): Boolean
 }
