@@ -25,5 +25,4 @@ AeroDesk original code is dual-licensed under **GPL-3.0-or-later** (`LICENSE`) O
 own licenses (`THIRD_PARTY_NOTICES.md`).
 
 ## Support Development
-Donations / Sponsor links (GitHub Sponsors / Buy Me a Coffee / UPI QR page) yahan release ke
-baad add kiye ja sakte hain.
+Donations / Sponsor links (GitHub Sponsors / Buy Me a Coffee / UPI QR page)..
