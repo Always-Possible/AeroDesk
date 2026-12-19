@@ -28,4 +28,4 @@ license applies **only** to original code authored by Always Possible.
 ## Contact for Commercial Licensing
 To request a commercial license, quote, or partnership agreement, reach out via:
 - GitHub Issues / Discussions on this repository (tag: `commercial-license`)
-- Official Always Possible project contact email: ()
+- Official Always Possible project contact email: (provide soon)
