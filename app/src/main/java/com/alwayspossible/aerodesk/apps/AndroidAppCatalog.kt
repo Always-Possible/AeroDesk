@@ -92,6 +92,14 @@ class AndroidAppRepository(context: Context) {
         }
     }
 
+    fun launchAppOnDisplay(packageName: String, displayId: Int): Result<Unit> = runCatching {
+        val launchIntent = pm.getLaunchIntentForPackage(packageName)
+            ?: error("No launchable activity found for $packageName")
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
+        appContext.startActivity(launchIntent, options.toBundle())
+    }
+
     fun computeCenteredWindowBoundsPx(): Rect {
         val dm = appContext.resources.displayMetrics
         val w = dm.widthPixels

@@ -330,7 +330,10 @@ fun SettingsScreen(
 
                     GlassCard {
                         Text("Android App Launch Mode", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             AndroidAppLaunchMode.entries.forEach { mode ->
                                 ChoiceChip(
                                     label = mode.label,
@@ -340,16 +343,65 @@ fun SettingsScreen(
                             }
                         }
                         Text(
-                            text = if (freeform?.privilegeAvailable == true) {
-                                "Root/Shizuku available: PC Freeform Window uses 'am start --windowingMode 5 --bounds' when freeform flags are enabled."
-                            } else {
-                                "Unrooted / Standard sandbox: true multi-window freeform requires Root or Shizuku; falls back cleanly to ActivityOptions / Fullscreen."
+                            text = when (p.androidAppLaunchMode) {
+                                AndroidAppLaunchMode.PC_FREEFORM ->
+                                    if (freeform?.privilegeAvailable == true) {
+                                        "Unlimited concurrent Freeform windows via 'am start --windowingMode 5 --bounds'."
+                                    } else {
+                                        "Unrooted fallback via ActivityOptions; true multi-window Freeform requires Root or Shizuku."
+                                    }
+                                AndroidAppLaunchMode.EMBEDDED_VIRTUAL_DISPLAY ->
+                                    "Each app opens in a dedicated VirtualDisplay window with dynamic 5/30/60 fps throttling and automatic HW H.264 -> SW H.264 -> JPEG fallback."
+                                AndroidAppLaunchMode.STANDARD_FULLSCREEN ->
+                                    "Standard full-screen Android activity launch."
                             },
                             color = palette.textSecondary,
                             fontSize = 11.sp
                         )
                         if (state.androidLaunchNotice != null) {
                             Text(state.androidLaunchNotice, color = palette.accent, fontSize = 11.sp)
+                        }
+                    }
+
+                    GlassCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Max Embedded Windows", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            StatusPill(
+                                text = if (p.maxEmbeddedWindows == 0) "Unlimited" else "${p.maxEmbeddedWindows} Max",
+                                color = palette.green
+                            )
+                        }
+                        Text(
+                            text = "Default is Unlimited (0) with zero RAM-tier hard cap. Optional user cap applies only if explicitly chosen.",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(0 to "Unlimited", 2 to "2", 4 to "4", 6 to "6", 8 to "8").forEach { (cap, label) ->
+                                ChoiceChip(
+                                    label = label,
+                                    selected = p.maxEmbeddedWindows == cap,
+                                    onClick = { controller.setMaxEmbeddedWindows(cap) }
+                                )
+                            }
+                        }
+
+                        Text("Focused Target FPS", color = palette.textSecondary, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(30, 60).forEach { fps ->
+                                ChoiceChip(
+                                    label = "$fps fps",
+                                    selected = p.embeddedTargetFps == fps,
+                                    onClick = { controller.setEmbeddedTargetFps(fps) }
+                                )
+                            }
                         }
                     }
 
@@ -377,17 +429,17 @@ fun SettingsScreen(
                         KeyValueRow("Policy Detail", freeform?.detail ?: "Checking...")
                     }
 
-                    GlassCard(borderColor = palette.amber.copy(alpha = 0.45f)) {
+                    GlassCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Experimental PC-Window (VirtualDisplay)", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            StatusPill(text = "Phase 2B / Root or Shizuku", color = palette.amber)
+                            Text("Embedded VirtualDisplay Engine", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            StatusPill(text = "${state.embeddedSessions.size} Active", color = palette.accent)
                         }
                         Text(
-                            text = "Dedicated offscreen VirtualDisplay window embedding arrives in Phase 2B. Note: DRM-protected media apps and some OEM launchers restrict VirtualDisplay capture without Root or Shizuku system permissions.",
+                            text = "Unfocused windows throttle to 5 fps; minimized windows pause frame encoding. Hardware encoder exhaustion falls back cleanly to SW H.264 and ImageReader JPEG. Note: DRM-protected video apps may block VirtualDisplay capture.",
                             color = palette.textSecondary,
                             fontSize = 11.sp
                         )

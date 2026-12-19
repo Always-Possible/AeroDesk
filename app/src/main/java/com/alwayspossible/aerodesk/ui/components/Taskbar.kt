@@ -4,6 +4,7 @@ package com.alwayspossible.aerodesk.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
@@ -63,6 +65,7 @@ fun Taskbar(
     onToggleStartMenu: (Boolean) -> Unit,
     onToggleTaskView: () -> Unit,
     onClickTaskbarApp: (WindowKind) -> Unit,
+    onClickWindowId: (String) -> Unit,
     onToggleHiddenTray: () -> Unit,
     onToggleQuickSettings: () -> Unit,
     onToggleCalendar: () -> Unit,
@@ -96,6 +99,7 @@ fun Taskbar(
     )
     val dynamicKinds = listOf(WindowKind.APPS_RUNTIMES, WindowKind.ABOUT)
         .filter { kind -> windows.any { it.kind == kind } }
+    val embeddedWindows = windows.filter { it.kind == WindowKind.ANDROID_EMBEDDED }
 
     Column(
         modifier = modifier
@@ -105,91 +109,114 @@ fun Taskbar(
     ) {
         HorizontalDivider(thickness = 1.dp, color = palette.taskbarBorder)
 
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(start = 8.dp, end = 2.dp)
+                .padding(start = 8.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Main App Group (Center or Left aligned)
-            Row(
+            // Horizontally scrollable app strip so unlimited concurrent windows never overflow
+            Box(
                 modifier = Modifier
-                    .align(
-                        if (personalization.taskbarAlignment == TaskbarAlignment.CENTER) {
-                            Alignment.Center
-                        } else {
-                            Alignment.CenterStart
-                        }
-                    )
-                    .fillMaxHeight(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    .weight(1f)
+                    .fillMaxHeight()
             ) {
-                TaskbarButton(
-                    active = startMenuOpen,
-                    hasIndicator = false,
-                    accent = palette.accent,
-                    hoverBg = palette.hoverBg,
-                    onClick = { onToggleStartMenu(false) }
+                Row(
+                    modifier = Modifier
+                        .align(
+                            if (personalization.taskbarAlignment == TaskbarAlignment.CENTER) {
+                                Alignment.Center
+                            } else {
+                                Alignment.CenterStart
+                            }
+                        )
+                        .horizontalScroll(rememberScrollState())
+                        .fillMaxHeight(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    AeroStartEmblem(accent = palette.accent, size = 18.dp)
-                }
-
-                TaskbarButton(
-                    active = false,
-                    hasIndicator = false,
-                    accent = palette.accent,
-                    hoverBg = palette.hoverBg,
-                    onClick = { onToggleStartMenu(true) }
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "Search",
-                        tint = palette.textPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                TaskbarButton(
-                    active = taskViewOpen,
-                    hasIndicator = taskViewOpen,
-                    accent = palette.accent,
-                    hoverBg = palette.hoverBg,
-                    onClick = onToggleTaskView
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ViewCarousel,
-                        contentDescription = "Task View",
-                        tint = palette.textPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                (pinnedKinds + dynamicKinds).forEach { kind ->
-                    val matching = windows.firstOrNull { it.kind == kind }
-                    val isOpen = matching != null
-                    val isFocused = matching != null && matching.id == focusedWindowId
                     TaskbarButton(
-                        active = isFocused,
-                        hasIndicator = isOpen,
+                        active = startMenuOpen,
+                        hasIndicator = false,
                         accent = palette.accent,
                         hoverBg = palette.hoverBg,
-                        onClick = { onClickTaskbarApp(kind) }
+                        onClick = { onToggleStartMenu(false) }
                     ) {
-                        AeroGlyphIcon(
-                            glyph = kind.glyph,
-                            size = 19.dp,
-                            accent = palette.accent
+                        AeroStartEmblem(accent = palette.accent, size = 18.dp)
+                    }
+
+                    TaskbarButton(
+                        active = false,
+                        hasIndicator = false,
+                        accent = palette.accent,
+                        hoverBg = palette.hoverBg,
+                        onClick = { onToggleStartMenu(true) }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Search",
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(18.dp)
                         )
+                    }
+
+                    TaskbarButton(
+                        active = taskViewOpen,
+                        hasIndicator = taskViewOpen,
+                        accent = palette.accent,
+                        hoverBg = palette.hoverBg,
+                        onClick = onToggleTaskView
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ViewCarousel,
+                            contentDescription = "Task View",
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    (pinnedKinds + dynamicKinds).forEach { kind ->
+                        val matching = windows.firstOrNull { it.kind == kind }
+                        val isOpen = matching != null
+                        val isFocused = matching != null && matching.id == focusedWindowId
+                        TaskbarButton(
+                            active = isFocused,
+                            hasIndicator = isOpen,
+                            accent = palette.accent,
+                            hoverBg = palette.hoverBg,
+                            onClick = { onClickTaskbarApp(kind) }
+                        ) {
+                            AeroGlyphIcon(
+                                glyph = kind.glyph,
+                                size = 19.dp,
+                                accent = palette.accent
+                            )
+                        }
+                    }
+
+                    embeddedWindows.forEach { win ->
+                        val isFocused = win.id == focusedWindowId
+                        TaskbarButton(
+                            active = isFocused,
+                            hasIndicator = true,
+                            accent = palette.green,
+                            hoverBg = palette.hoverBg,
+                            onClick = { onClickWindowId(win.id) }
+                        ) {
+                            AeroGlyphIcon(
+                                glyph = WindowKind.ANDROID_EMBEDDED.glyph,
+                                size = 18.dp,
+                                accent = palette.green
+                            )
+                        }
                     }
                 }
             }
 
             // Right System Tray
             Row(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight(),
+                modifier = Modifier.fillMaxHeight(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {

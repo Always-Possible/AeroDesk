@@ -30,6 +30,7 @@ import com.alwayspossible.aerodesk.ui.components.WallpaperBackground
 import com.alwayspossible.aerodesk.ui.components.WindowFrame
 import com.alwayspossible.aerodesk.ui.screens.AboutScreen
 import com.alwayspossible.aerodesk.ui.screens.AppsAndRuntimesScreen
+import com.alwayspossible.aerodesk.ui.screens.EmbeddedAppScreen
 import com.alwayspossible.aerodesk.ui.screens.FileExplorerScreen
 import com.alwayspossible.aerodesk.ui.screens.SettingsScreen
 import com.alwayspossible.aerodesk.ui.screens.TaskManagerScreen
@@ -107,6 +108,10 @@ fun AeroDeskShell(controller: AeroDeskController) {
                             WindowKind.SETTINGS -> SettingsScreen(state = state, controller = controller)
                             WindowKind.APPS_RUNTIMES -> AppsAndRuntimesScreen(state = state, controller = controller)
                             WindowKind.ABOUT -> AboutScreen()
+                            WindowKind.ANDROID_EMBEDDED -> EmbeddedAppScreen(
+                                session = controller.getEmbeddedSession(window.embeddedSessionId),
+                                controller = controller
+                            )
                         }
                     }
                 }
@@ -122,6 +127,7 @@ fun AeroDeskShell(controller: AeroDeskController) {
                 onToggleStartMenu = { focusSearch -> controller.toggleStartMenu(focusSearch) },
                 onToggleTaskView = { controller.toggleTaskView() },
                 onClickTaskbarApp = { kind -> controller.focusOrToggleWindowFromTaskbar(kind) },
+                onClickWindowId = { id -> controller.focusWindow(id) },
                 onToggleHiddenTray = { controller.toggleHiddenTray() },
                 onToggleQuickSettings = { controller.toggleQuickSettings() },
                 onToggleCalendar = { controller.toggleCalendarFlyout() },

@@ -48,6 +48,7 @@ enum class DesktopIconSize(val label: String, val iconDp: Float, val cellWidthDp
 
 enum class AndroidAppLaunchMode(val label: String) {
     PC_FREEFORM("PC Freeform Window"),
+    EMBEDDED_VIRTUAL_DISPLAY("Embedded VirtualDisplay"),
     STANDARD_FULLSCREEN("Standard Fullscreen")
 }
 
@@ -64,7 +65,9 @@ data class PersonalizationState(
     val touchMode: Boolean = true,
     val brightnessPreview: Float = 0.85f,
     val pinnedAndroidPackages: Set<String> = emptySet(),
-    val androidAppLaunchMode: AndroidAppLaunchMode = AndroidAppLaunchMode.PC_FREEFORM
+    val androidAppLaunchMode: AndroidAppLaunchMode = AndroidAppLaunchMode.PC_FREEFORM,
+    val maxEmbeddedWindows: Int = 0, // 0 = Unlimited (default)
+    val embeddedTargetFps: Int = 30
 )
 
 class PersonalizationPrefs(context: Context) {
@@ -110,7 +113,11 @@ class PersonalizationPrefs(context: Context) {
             androidAppLaunchMode = enumOrDefault(
                 prefs.getString(KEY_ANDROID_LAUNCH_MODE, null),
                 AndroidAppLaunchMode.PC_FREEFORM
-            )
+            ),
+            maxEmbeddedWindows = prefs.getInt(KEY_MAX_EMBEDDED_WINDOWS, 0).coerceAtLeast(0),
+            embeddedTargetFps = prefs.getInt(KEY_EMBEDDED_TARGET_FPS, 30).let {
+                if (it == 60) 60 else 30
+            }
         )
     }
 
@@ -129,6 +136,8 @@ class PersonalizationPrefs(context: Context) {
             .putFloat(KEY_BRIGHTNESS, state.brightnessPreview)
             .putStringSet(KEY_PINNED_ANDROID_APPS, state.pinnedAndroidPackages)
             .putString(KEY_ANDROID_LAUNCH_MODE, state.androidAppLaunchMode.name)
+            .putInt(KEY_MAX_EMBEDDED_WINDOWS, state.maxEmbeddedWindows)
+            .putInt(KEY_EMBEDDED_TARGET_FPS, state.embeddedTargetFps)
             .apply()
     }
 
@@ -170,5 +179,7 @@ class PersonalizationPrefs(context: Context) {
         private const val KEY_BRIGHTNESS = "brightness_preview"
         private const val KEY_PINNED_ANDROID_APPS = "pinned_android_apps"
         private const val KEY_ANDROID_LAUNCH_MODE = "android_app_launch_mode"
+        private const val KEY_MAX_EMBEDDED_WINDOWS = "max_embedded_windows"
+        private const val KEY_EMBEDDED_TARGET_FPS = "embedded_target_fps"
     }
 }

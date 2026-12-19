@@ -96,6 +96,46 @@ class FreeformPolicyHelper(private val privilegeManager: PrivilegeManager) {
         return provider.exec(cmd, timeoutMs = 5_000L)
     }
 
+    suspend fun launchPackageOnDisplay(
+        packageName: String,
+        activityName: String?,
+        displayId: Int,
+        forceUnrootedTestMode: Boolean
+    ): CommandResult {
+        val snapshot = privilegeManager.evaluate(forceUnrootedTestMode)
+        val provider = snapshot.activeProvider
+        if (provider.kind == PrivilegeKind.STANDARD) {
+            return CommandResult(
+                exitCode = -1,
+                stdout = "",
+                stderr = "Launching external apps onto VirtualDisplay #$displayId requires Root or Shizuku."
+            )
+        }
+        val safePkg = packageName.replace(Regex("[^a-zA-Z0-9._]"), "")
+        val safeAct = activityName?.replace(Regex("[^a-zA-Z0-9._$]"), "").orEmpty()
+        val targetArg = if (safeAct.isNotEmpty()) {
+            "-n $safePkg/$safeAct"
+        } else {
+            "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $safePkg"
+        }
+        val cmd = "am start $targetArg --display $displayId --windowingMode 1"
+        return provider.exec(cmd, timeoutMs = 5_000L)
+    }
+
+    suspend fun injectDisplayTap(
+        displayId: Int,
+        xPx: Int,
+        yPx: Int,
+        forceUnrootedTestMode: Boolean
+    ): CommandResult {
+        val snapshot = privilegeManager.evaluate(forceUnrootedTestMode)
+        val provider = snapshot.activeProvider
+        if (provider.kind == PrivilegeKind.STANDARD) {
+            return CommandResult(exitCode = -1, stdout = "", stderr = "Input injection requires Root or Shizuku.")
+        }
+        return provider.exec("input -d $displayId tap $xPx $yPx", timeoutMs = 2_500L)
+    }
+
     suspend fun applyPhantomProcessFix(forceUnrootedTestMode: Boolean): CommandResult {
         val snapshot = privilegeManager.evaluate(forceUnrootedTestMode)
         val provider = snapshot.activeProvider

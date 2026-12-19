@@ -279,19 +279,21 @@ fun StartMenuOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val capText = if (state.personalization.maxEmbeddedWindows == 0) {
+                        "Unlimited"
+                    } else {
+                        "${state.personalization.maxEmbeddedWindows}"
+                    }
                     Text(
-                        text = "Launch Mode: ${state.personalization.androidAppLaunchMode.label}",
+                        text = "${state.personalization.androidAppLaunchMode.label} ($capText)",
                         color = palette.textSecondary,
                         fontSize = 11.sp
                     )
                     TextButton(
                         onClick = {
-                            val next = if (state.personalization.androidAppLaunchMode == AndroidAppLaunchMode.PC_FREEFORM) {
-                                AndroidAppLaunchMode.STANDARD_FULLSCREEN
-                            } else {
-                                AndroidAppLaunchMode.PC_FREEFORM
-                            }
-                            onSetAndroidLaunchMode(next)
+                            val entries = AndroidAppLaunchMode.entries
+                            val nextIdx = (entries.indexOf(state.personalization.androidAppLaunchMode) + 1) % entries.size
+                            onSetAndroidLaunchMode(entries[nextIdx])
                         }
                     ) {
                         Text("Switch Mode", fontSize = 11.sp)
@@ -1218,8 +1220,18 @@ fun TaskViewOverlay(
                                             .clickable { onCloseWindow(win.id) }
                                     )
                                 }
+                                val vdInfo = win.embeddedSessionId?.let { state.embeddedSessions[it] }
+                                val subText = if (vdInfo != null) {
+                                    "${vdInfo.encoderKind.label} · ${if (vdInfo.paused) "Paused" else "${vdInfo.currentFps} fps"}"
+                                } else if (win.minimized) {
+                                    "Minimized"
+                                } else if (win.maximized) {
+                                    "Maximized"
+                                } else {
+                                    "Floating"
+                                }
                                 Text(
-                                    text = if (win.minimized) "Minimized" else if (win.maximized) "Maximized" else "Floating",
+                                    text = subText,
                                     color = palette.textSecondary,
                                     fontSize = 11.sp
                                 )

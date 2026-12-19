@@ -19,6 +19,8 @@ import com.alwayspossible.aerodesk.hostbridge.HostBridgeClient
 import com.alwayspossible.aerodesk.hostbridge.HostBridgeDaemon
 import com.alwayspossible.aerodesk.hostbridge.TelemetryCollector
 import com.alwayspossible.aerodesk.hostbridge.TelemetrySnapshot
+import com.alwayspossible.aerodesk.hostbridge.vd.VdSessionState
+import com.alwayspossible.aerodesk.hostbridge.vd.VirtualDisplaySession
 import com.alwayspossible.aerodesk.manifests.PackInstallState
 import com.alwayspossible.aerodesk.manifests.PackManager
 import com.alwayspossible.aerodesk.manifests.PackManifest
@@ -60,7 +62,8 @@ enum class WindowKind(val defaultTitle: String, val glyph: DesktopGlyph) {
     TASK_MANAGER("Task Manager", DesktopGlyph.TASK_MANAGER),
     SETTINGS("Settings", DesktopGlyph.SETTINGS),
     APPS_RUNTIMES("Apps & Runtimes", DesktopGlyph.APPS_RUNTIMES),
-    ABOUT("About AeroDesk", DesktopGlyph.ABOUT)
+    ABOUT("About AeroDesk", DesktopGlyph.ABOUT),
+    ANDROID_EMBEDDED("Android App", DesktopGlyph.APPS_RUNTIMES)
 }
 
 enum class StartMenuTab(val label: String) {
@@ -88,7 +91,8 @@ data class DesktopWindow(
     val minimized: Boolean = false,
     val maximized: Boolean = false,
     val snapLayout: SnapLayout = SnapLayout.NONE,
-    val zIndex: Int = 1
+    val zIndex: Int = 1,
+    val embeddedSessionId: String? = null
 )
 
 enum class ExplorerLocation(val label: String, val relPath: String?) {
@@ -176,8 +180,10 @@ data class AeroDeskUiState(
     val androidLaunchNotice: String? = null,
     val forceUnrootedTestMode: Boolean = false,
     val telemetry: TelemetrySnapshot? = null,
+    val isLowMemoryWarning: Boolean = false,
     val ramHistory: List<Float> = emptyList(),
     val notifications: List<AeroNotification> = emptyList(),
+    val embeddedSessions: Map<String, VdSessionState> = emptyMap(),
     val hostBridgeRunning: Boolean = false,
     val hostBridgeSocketPath: String = "",
     val hostBridgeTokenPreview: String = "",
@@ -277,6 +283,8 @@ class AeroDeskController(
     )
     val packManager = PackManager()
     private val packCancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val activeEmbeddedSessions = ConcurrentHashMap<String, VirtualDisplaySession>()
+    private val embeddedCollectors = ConcurrentHashMap<String, Job>()
 
     private val backends: List<RuntimeBackend> = listOf(
         WineBackend(appContext),
@@ -310,7 +318,13 @@ class AeroDeskController(
 
     fun shutdown() {
         telemetryJob?.cancel()
+        stopAllEmbeddedSessions()
         hostBridgeDaemon.stop()
+    }
+
+    fun getEmbeddedSession(sessionId: String?): VirtualDisplaySession? {
+        if (sessionId.isNullOrBlank()) return null
+        return activeEmbeddedSessions[sessionId]
     }
 
     fun updateViewportSize(widthDp: Float, heightDp: Float) {
@@ -334,6 +348,35 @@ class AeroDeskController(
 
     fun setAndroidAppLaunchMode(mode: AndroidAppLaunchMode) {
         updatePersonalization { it.copy(androidAppLaunchMode = mode) }
+    }
+
+    fun setMaxEmbeddedWindows(limit: Int) {
+        updatePersonalization { it.copy(maxEmbeddedWindows = limit.coerceAtLeast(0)) }
+    }
+
+    fun setEmbeddedTargetFps(fps: Int) {
+        val normalized = if (fps == 60) 60 else 30
+        updatePersonalization { it.copy(embeddedTargetFps = normalized) }
+        syncEmbeddedFocusAndThrottling()
+    }
+
+    fun launchAndroidAppDirect(packageName: String) {
+        androidAppsRepo.launchApp(packageName)
+        dismissOverlays()
+    }
+
+    fun injectEmbeddedTap(displayId: Int, normX: Float, normY: Float) {
+        if (displayId <= 0) return
+        val xPx = (normX * EMBEDDED_WIDTH_PX).toInt().coerceIn(0, EMBEDDED_WIDTH_PX - 1)
+        val yPx = (normY * EMBEDDED_HEIGHT_PX).toInt().coerceIn(0, EMBEDDED_HEIGHT_PX - 1)
+        scope.launch {
+            freeformHelper.injectDisplayTap(
+                displayId = displayId,
+                xPx = xPx,
+                yPx = yPx,
+                forceUnrootedTestMode = _uiState.value.forceUnrootedTestMode
+            )
+        }
     }
 
     fun setFreeformPolicyEnabled(enabled: Boolean) {
@@ -360,6 +403,12 @@ class AeroDeskController(
         val mode = state.personalization.androidAppLaunchMode
         val activeKind = state.privilegeSnapshot?.activeProvider?.kind ?: PrivilegeKind.STANDARD
 
+        if (mode == AndroidAppLaunchMode.EMBEDDED_VIRTUAL_DISPLAY) {
+            launchEmbeddedAndroidApp(packageName, activityName)
+            return
+        }
+
+        // FREEFORM_WINDOW: never capped by RAM tier (unlimited concurrent windows)
         if (mode == AndroidAppLaunchMode.PC_FREEFORM) {
             val bounds = androidAppsRepo.computeCenteredWindowBoundsPx()
             if (activeKind != PrivilegeKind.STANDARD) {
@@ -379,7 +428,6 @@ class AeroDeskController(
                         }
                         dismissOverlays()
                     } else {
-                        // Public ActivityOptions fallback
                         androidAppsRepo.launchApp(packageName, bounds)
                         _uiState.update {
                             it.copy(androidLaunchNotice = "Freeform shell fallback (${res.stderr.ifBlank { "exit ${res.exitCode}" }}); launched via ActivityOptions.")
@@ -401,6 +449,132 @@ class AeroDeskController(
         androidAppsRepo.launchApp(packageName).onSuccess {
             _uiState.update { it.copy(androidLaunchNotice = null) }
             dismissOverlays()
+        }
+    }
+
+    private fun launchEmbeddedAndroidApp(packageName: String, activityName: String?) {
+        val state = _uiState.value
+        val userCap = state.personalization.maxEmbeddedWindows
+        if (userCap > 0 && activeEmbeddedSessions.size >= userCap) {
+            _uiState.update {
+                it.copy(
+                    androidLaunchNotice = "User-configured Max Embedded Windows ($userCap) reached. Set to Unlimited in Settings -> Apps to open more."
+                )
+            }
+            return
+        }
+
+        val appLabel = state.androidApps.firstOrNull { it.packageName == packageName }?.label ?: packageName
+        val sessionId = "${System.currentTimeMillis()}_${activeEmbeddedSessions.size + 1}"
+        val targetFps = state.personalization.embeddedTargetFps
+        val session = VirtualDisplaySession(
+            context = appContext,
+            sessionId = sessionId,
+            packageName = packageName,
+            appLabel = appLabel,
+            widthPx = EMBEDDED_WIDTH_PX,
+            heightPx = EMBEDDED_HEIGHT_PX,
+            initialFps = targetFps
+        )
+
+        val startRes = session.start()
+        if (startRes.isFailure) {
+            session.stop()
+            _uiState.update {
+                it.copy(androidLaunchNotice = "Embedded VirtualDisplay error: ${startRes.exceptionOrNull()?.message}")
+            }
+            return
+        }
+
+        val displayId = startRes.getOrThrow()
+        activeEmbeddedSessions[sessionId] = session
+        embeddedCollectors[sessionId] = scope.launch {
+            session.state.collect { vdState ->
+                _uiState.update { s ->
+                    s.copy(embeddedSessions = s.embeddedSessions + (sessionId to vdState))
+                }
+            }
+        }
+
+        val compactLandscape = viewportHeightDp < 520f
+        val z = nextZIndex++
+        val offset = (_uiState.value.windows.size % 5) * 20f
+        val win = DesktopWindow(
+            id = "win-vd-$sessionId",
+            kind = WindowKind.ANDROID_EMBEDDED,
+            title = appLabel,
+            xDp = 24f + offset,
+            yDp = 16f + offset,
+            widthDp = (viewportWidthDp * 0.68f).coerceIn(320f, 640f),
+            heightDp = (viewportHeightDp * 0.78f).coerceIn(220f, 440f),
+            maximized = compactLandscape,
+            snapLayout = if (compactLandscape) SnapLayout.FULL else SnapLayout.NONE,
+            zIndex = z,
+            embeddedSessionId = sessionId
+        )
+
+        _uiState.update { s ->
+            s.copy(
+                windows = s.windows + win,
+                startMenuOpen = false,
+                startPowerMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false
+            )
+        }
+        syncEmbeddedFocusAndThrottling()
+
+        scope.launch {
+            val activeKind = _uiState.value.privilegeSnapshot?.activeProvider?.kind ?: PrivilegeKind.STANDARD
+            if (activeKind != PrivilegeKind.STANDARD) {
+                val res = freeformHelper.launchPackageOnDisplay(
+                    packageName = packageName,
+                    activityName = activityName,
+                    displayId = displayId,
+                    forceUnrootedTestMode = _uiState.value.forceUnrootedTestMode
+                )
+                if (res.exitCode != 0) {
+                    androidAppsRepo.launchAppOnDisplay(packageName, displayId).onFailure { err ->
+                        session.setStatusDetail("Display #$displayId ready; launch blocked (${err.message}). Tap Pop Out for Freeform.")
+                    }
+                }
+            } else {
+                androidAppsRepo.launchAppOnDisplay(packageName, displayId).onFailure {
+                    session.setStatusDetail("Display #$displayId (${session.state.value.encoderKind.label}) ready; launching 3rd-party apps inside VirtualDisplay requires Root/Shizuku. Tap Pop Out for ActivityOptions.")
+                }
+            }
+        }
+    }
+
+    private fun stopEmbeddedSession(sessionId: String?) {
+        if (sessionId.isNullOrBlank()) return
+        embeddedCollectors.remove(sessionId)?.cancel()
+        activeEmbeddedSessions.remove(sessionId)?.stop()
+        _uiState.update { s -> s.copy(embeddedSessions = s.embeddedSessions - sessionId) }
+    }
+
+    private fun stopAllEmbeddedSessions() {
+        embeddedCollectors.values.forEach { it.cancel() }
+        embeddedCollectors.clear()
+        activeEmbeddedSessions.values.forEach { it.stop() }
+        activeEmbeddedSessions.clear()
+        _uiState.update { s -> s.copy(embeddedSessions = emptyMap()) }
+    }
+
+    private fun syncEmbeddedFocusAndThrottling() {
+        val state = _uiState.value
+        val focusedId = state.windows.filterNot { it.minimized }.maxByOrNull { it.zIndex }?.id
+        val configuredFps = state.personalization.embeddedTargetFps
+        state.windows.forEach { win ->
+            val sessionId = win.embeddedSessionId ?: return@forEach
+            val session = activeEmbeddedSessions[sessionId] ?: return@forEach
+            session.updateWindowFocusState(
+                isFocused = win.id == focusedId && !win.minimized,
+                isMinimized = win.minimized,
+                configuredFps = configuredFps
+            )
         }
     }
 
@@ -492,10 +666,12 @@ class AeroDeskController(
                         0f
                     }
                     val usedBytes = workspaceFs.usedWorkspaceBytes()
+                    val lowRam = snapshot.availableRamMb in 1L until LOW_RAM_WARNING_MB
                     _uiState.update { state ->
                         val nextHistory = (state.ramHistory + usedRatio).takeLast(24)
                         state.copy(
                             telemetry = snapshot,
+                            isLowMemoryWarning = lowRam,
                             ramHistory = nextHistory,
                             workspaceUsedBytes = usedBytes,
                             notifications = buildNotifications(state.profile, snapshot)
@@ -519,6 +695,17 @@ class AeroDeskController(
                     id = "low-storage",
                     title = "Low Internal Storage",
                     detail = "Only ${StorageFormatter.formatMb(freeMb)} free on internal storage (< 20.0 GiB).",
+                    severity = NotificationSeverity.WARNING
+                )
+            )
+        }
+        val freeRamMb = telemetry?.availableRamMb ?: Long.MAX_VALUE
+        if (freeRamMb in 1L until LOW_RAM_WARNING_MB) {
+            list.add(
+                AeroNotification(
+                    id = "low-ram",
+                    title = "Low Free Memory (< 1024 MiB)",
+                    detail = "Only ${StorageFormatter.formatMb(freeRamMb)} RAM free. Unfocused windows are auto-throttled to 5 fps.",
                     severity = NotificationSeverity.WARNING
                 )
             )
@@ -935,6 +1122,7 @@ class AeroDeskController(
     }
 
     fun restartShell() {
+        stopAllEmbeddedSessions()
         _uiState.update {
             it.copy(
                 windows = emptyList(),
@@ -972,7 +1160,11 @@ class AeroDeskController(
         val compactLandscape = viewportHeightDp < 520f
         _uiState.update { state ->
             val z = nextZIndex++
-            val existing = state.windows.firstOrNull { it.kind == kind }
+            val existing = if (kind == WindowKind.ANDROID_EMBEDDED) {
+                null
+            } else {
+                state.windows.firstOrNull { it.kind == kind }
+            }
             val updatedTitle = when {
                 kind == WindowKind.EXPLORER && explorerTarget != null -> explorerTarget.label
                 else -> kind.defaultTitle
@@ -1026,6 +1218,7 @@ class AeroDeskController(
                 allMinimizedBeforeShowDesktop = false
             )
         }
+        syncEmbeddedFocusAndThrottling()
     }
 
     fun openWorkspaceFolderInExplorer(relPath: String) {
@@ -1070,15 +1263,20 @@ class AeroDeskController(
                 taskViewOpen = false
             )
         }
+        syncEmbeddedFocusAndThrottling()
     }
 
     fun closeWindow(id: String) {
+        val win = _uiState.value.windows.firstOrNull { it.id == id }
+        stopEmbeddedSession(win?.embeddedSessionId)
         _uiState.update { state ->
             state.copy(windows = state.windows.filterNot { it.id == id })
         }
+        syncEmbeddedFocusAndThrottling()
     }
 
     fun closeAllWindows() {
+        stopAllEmbeddedSessions()
         _uiState.update { it.copy(windows = emptyList(), taskViewOpen = false) }
     }
 
@@ -1090,6 +1288,7 @@ class AeroDeskController(
                 }
             )
         }
+        syncEmbeddedFocusAndThrottling()
     }
 
     fun toggleMaximize(id: String) {
@@ -1111,6 +1310,7 @@ class AeroDeskController(
                 }
             )
         }
+        syncEmbeddedFocusAndThrottling()
     }
 
     fun snapWindow(id: String, layout: SnapLayout, workW: Float, workH: Float) {
@@ -1245,6 +1445,7 @@ class AeroDeskController(
                 )
             }
         }
+        syncEmbeddedFocusAndThrottling()
     }
 
     fun resetWindowLayout() {
@@ -1934,5 +2135,11 @@ class AeroDeskController(
                     .thenBy { it.name.lowercase() }
             )
         }
+    }
+
+    companion object {
+        private const val LOW_RAM_WARNING_MB = 1024L
+        private const val EMBEDDED_WIDTH_PX = 960
+        private const val EMBEDDED_HEIGHT_PX = 540
     }
 }

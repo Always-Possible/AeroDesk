@@ -113,6 +113,22 @@ fun TaskManagerScreen(
                 TaskManagerTab.PROCESSES -> {
                     Text("Running Apps & Processes", color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
 
+                    if (state.isLowMemoryWarning) {
+                        GlassCard(borderColor = palette.amber.copy(alpha = 0.7f)) {
+                            Text(
+                                text = "Low Free Memory (< 1024 MiB) — Non-blocking Advisory",
+                                color = palette.amber,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "New windows remain allowed; unfocused embedded VirtualDisplay sessions automatically throttle to 5 fps (paused when minimized).",
+                                color = palette.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+
                     GlassCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -131,6 +147,7 @@ fun TaskManagerScreen(
                     }
 
                     state.windows.forEach { win ->
+                        val vdState = win.embeddedSessionId?.let { state.embeddedSessions[it] }
                         GlassCard {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -139,8 +156,13 @@ fun TaskManagerScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(win.title, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    val detail = if (vdState != null) {
+                                        "VD #${vdState.displayId} · ${vdState.encoderKind.label} · ${if (vdState.paused) "Paused" else "${vdState.currentFps} fps"} · ${vdState.socketName}"
+                                    } else {
+                                        if (win.minimized) "Minimized" else if (win.maximized) "Maximized" else "Floating"
+                                    }
                                     Text(
-                                        text = if (win.minimized) "Minimized" else if (win.maximized) "Maximized" else "Floating",
+                                        text = detail,
                                         color = palette.textSecondary,
                                         fontSize = 10.sp
                                     )
