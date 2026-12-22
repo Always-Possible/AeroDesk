@@ -198,6 +198,7 @@ fun StartMenuOverlay(
     Surface(
         modifier = modifier
             .widthIn(min = 340.dp, max = 520.dp)
+            .heightIn(max = 460.dp)
             .padding(horizontal = 12.dp, vertical = 52.dp),
         shape = RoundedCornerShape(10.dp),
         color = palette.flyoutBg,
@@ -205,7 +206,9 @@ fun StartMenuOverlay(
         shadowElevation = 24.dp
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Search Box + Filter Dropdown

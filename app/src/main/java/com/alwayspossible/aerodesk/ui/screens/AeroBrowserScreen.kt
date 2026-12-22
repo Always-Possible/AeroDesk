@@ -585,67 +585,77 @@ fun AeroBrowserScreen(
                 val tabId = activeTab.id
                 AndroidView(
                     factory = { ctx ->
-                        webViews[tabId] ?: WebView(ctx).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.databaseEnabled = true
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            settings.javaScriptCanOpenWindowsAutomatically = false
-                            applyDesktopMode(this, activeTab.desktopSite)
+                        val cached = webViews[tabId]
+                        if (cached != null) {
+                            (cached.parent as? ViewGroup)?.removeView(cached)
+                            cached
+                        } else {
+                            WebView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.databaseEnabled = true
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                settings.setSupportMultipleWindows(false)
+                                settings.javaScriptCanOpenWindowsAutomatically = false
+                                applyDesktopMode(this, activeTab.desktopSite)
 
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    val reqUrl = request?.url?.toString() ?: return false
-                                    return !(reqUrl.startsWith("http://", true) || reqUrl.startsWith("https://", true))
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    updateTab(tabId) {
-                                        it.copy(
-                                            url = url ?: it.url,
-                                            title = view?.title?.takeIf { t -> t.isNotBlank() } ?: it.title,
-                                            isLoading = false,
-                                            canGoBack = view?.canGoBack() ?: false,
-                                            canGoForward = view?.canGoForward() ?: false
-                                        )
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): Boolean {
+                                        val reqUrl = request?.url?.toString() ?: return false
+                                        return !(reqUrl.startsWith("http://", true) || reqUrl.startsWith("https://", true))
                                     }
-                                }
-                            }
 
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    updateTab(tabId) {
-                                        it.copy(
-                                            isLoading = newProgress < 100,
-                                            progress = newProgress,
-                                            canGoBack = view?.canGoBack() ?: false,
-                                            canGoForward = view?.canGoForward() ?: false
-                                        )
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        updateTab(tabId) {
+                                            it.copy(
+                                                url = url ?: it.url,
+                                                title = view?.title?.takeIf { t -> t.isNotBlank() } ?: it.title,
+                                                isLoading = false,
+                                                canGoBack = view?.canGoBack() ?: false,
+                                                canGoForward = view?.canGoForward() ?: false
+                                            )
+                                        }
                                     }
                                 }
 
-                                override fun onReceivedTitle(view: WebView?, title: String?) {
-                                    if (!title.isNullOrBlank()) {
-                                        updateTab(tabId) { it.copy(title = title) }
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        updateTab(tabId) {
+                                            it.copy(
+                                                isLoading = newProgress < 100,
+                                                progress = newProgress,
+                                                canGoBack = view?.canGoBack() ?: false,
+                                                canGoForward = view?.canGoForward() ?: false
+                                            )
+                                        }
+                                    }
+
+                                    override fun onReceivedTitle(view: WebView?, title: String?) {
+                                        if (!title.isNullOrBlank()) {
+                                            updateTab(tabId) { it.copy(title = title) }
+                                        }
                                     }
                                 }
-                            }
 
-                            setDownloadListener { dlUrl, _, contentDisposition, mimeType, _ ->
-                                downloadToWorkspace(dlUrl, contentDisposition, mimeType)
-                            }
+                                setDownloadListener { dlUrl, _, contentDisposition, mimeType, _ ->
+                                    downloadToWorkspace(dlUrl, contentDisposition, mimeType)
+                                }
 
-                            loadUrl(activeTab.url)
-                            webViews[tabId] = this
+                                loadUrl(activeTab.url)
+                                webViews[tabId] = this
+                            }
                         }
+                    },
+                    onRelease = { view ->
+                        (view.parent as? ViewGroup)?.removeView(view)
                     },
                     modifier = Modifier.fillMaxSize()
                 )

@@ -83,10 +83,13 @@ fun AeroMusicScreen(controller: AeroDeskController) {
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val mediaPlayer = remember { MediaPlayer() }
+    var isReleased by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
+            isReleased = true
             runCatching {
+                mediaPlayer.setOnCompletionListener(null)
                 if (mediaPlayer.isPlaying) mediaPlayer.stop()
                 mediaPlayer.release()
             }
@@ -127,6 +130,7 @@ fun AeroMusicScreen(controller: AeroDeskController) {
     }
 
     fun playTrackAt(index: Int) {
+        if (isReleased) return
         val track = tracks.getOrNull(index) ?: return
         errorMessage = null
         runCatching {
@@ -134,6 +138,7 @@ fun AeroMusicScreen(controller: AeroDeskController) {
             mediaPlayer.setDataSource(track.file.absolutePath)
             mediaPlayer.prepare()
             mediaPlayer.setOnCompletionListener {
+                if (isReleased) return@setOnCompletionListener
                 if (tracks.isNotEmpty()) {
                     val next = (index + 1) % tracks.size
                     playTrackAt(next)

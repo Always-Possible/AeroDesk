@@ -28,13 +28,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        configureImmersiveWindow()
-
         controller = AeroDeskController(
             context = applicationContext,
             onRequestExit = { finish() }
         )
         controller.initialize()
+        configureImmersiveWindow()
 
         setContent {
             val state by controller.uiState.collectAsState()
@@ -72,7 +71,12 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && ::controller.isInitialized) {
-            applySystemBars(controller.uiState.value.personalization.statusbarMode)
+            val mode = if (::controller.isInitialized) {
+            controller.uiState.value.personalization.statusbarMode
+        } else {
+            StatusbarMode.HIDDEN
+        }
+        applySystemBars(mode)
         }
     }
 
@@ -91,7 +95,12 @@ class MainActivity : ComponentActivity() {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-        applySystemBars(controller.uiState.value.personalization.statusbarMode)
+        val mode = if (::controller.isInitialized) {
+            controller.uiState.value.personalization.statusbarMode
+        } else {
+            StatusbarMode.HIDDEN
+        }
+        applySystemBars(mode)
     }
 
     private fun applySystemBars(mode: StatusbarMode) {
