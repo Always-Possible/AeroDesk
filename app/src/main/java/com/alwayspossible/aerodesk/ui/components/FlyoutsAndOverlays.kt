@@ -2,6 +2,7 @@
 
 package com.alwayspossible.aerodesk.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeveloperMode
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mouse
@@ -52,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -60,12 +63,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,11 +85,15 @@ import com.alwayspossible.aerodesk.state.AndroidAppLaunchMode
 import com.alwayspossible.aerodesk.state.ExplorerLocation
 import com.alwayspossible.aerodesk.state.NotificationSeverity
 import com.alwayspossible.aerodesk.state.SettingsCategory
+import com.alwayspossible.aerodesk.state.StartLayoutMode
+import com.alwayspossible.aerodesk.state.StartMenuFilter
 import com.alwayspossible.aerodesk.state.StartMenuTab
 import com.alwayspossible.aerodesk.state.ThemeMode
+import com.alwayspossible.aerodesk.state.WebAppShortcut
 import com.alwayspossible.aerodesk.state.WindowKind
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
 import com.alwayspossible.aerodesk.workspace.StorageFormatter
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -102,9 +113,11 @@ fun StartMenuOverlay(
     state: AeroDeskUiState,
     onSearchChange: (String) -> Unit,
     onSelectTab: (StartMenuTab) -> Unit,
+    onSelectFilter: (StartMenuFilter) -> Unit,
     onToggleAllApps: () -> Unit,
     onTogglePowerMenu: () -> Unit,
     onLaunchApp: (WindowKind, ExplorerLocation?, SettingsCategory?) -> Unit,
+    onOpenWebApp: (WebAppShortcut) -> Unit,
     onOpenWorkspaceFolder: (String) -> Unit,
     onLoadAndroidIcon: suspend (String) -> ImageBitmap?,
     onLaunchAndroidApp: (String, String?) -> Unit,
@@ -117,10 +130,22 @@ fun StartMenuOverlay(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAeroPalette.current
+    val searchFocusRequester = remember { FocusRequester() }
+    var filterDropdownOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.startSearchFocused, state.personalization.startSearchFocus) {
+        if (state.startSearchFocused || state.personalization.startSearchFocus) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
+
     val allEntries = remember {
         listOf(
             StartAppEntry("File Explorer", "Browse workspace & drives", DesktopGlyph.FILE_EXPLORER, WindowKind.EXPLORER, ExplorerLocation.HOME),
             StartAppEntry("This PC", "Drives & hardware specs", DesktopGlyph.THIS_PC, WindowKind.EXPLORER, ExplorerLocation.THIS_PC),
+            StartAppEntry("AeroBrowser", "Desktop WebView browser", DesktopGlyph.BROWSER, WindowKind.BROWSER),
+            StartAppEntry("AeroNotepad", "Tabbed text editor", DesktopGlyph.NOTEPAD, WindowKind.NOTEPAD),
+            StartAppEntry("AeroMusic", "Local audio player", DesktopGlyph.MUSIC, WindowKind.MUSIC),
             StartAppEntry("Recycle Bin", "Deleted workspace items", DesktopGlyph.RECYCLE_BIN, WindowKind.EXPLORER, ExplorerLocation.RECYCLE_BIN),
             StartAppEntry("Terminal", "AeroDesk console", DesktopGlyph.TERMINAL, WindowKind.TERMINAL),
             StartAppEntry("Task Manager", "Processes & performance", DesktopGlyph.TASK_MANAGER, WindowKind.TASK_MANAGER),
@@ -129,6 +154,21 @@ fun StartMenuOverlay(
             StartAppEntry("Apps & Runtimes", "Wine, Linux Dev & AVF", DesktopGlyph.APPS_RUNTIMES, WindowKind.APPS_RUNTIMES),
             StartAppEntry("About AeroDesk", "Version & licensing", DesktopGlyph.ABOUT, WindowKind.ABOUT)
         )
+    }
+
+    val gridColumns = when (state.personalization.startLayoutMode) {
+        StartLayoutMode.COLUMNS_4 -> 4
+        StartLayoutMode.DEFAULT -> 5
+        StartLayoutMode.COLUMNS_6 -> 6
+    }
+
+    val avatarBitmap = remember(state.personalization.avatarPath) {
+        state.personalization.avatarPath?.let { path ->
+            runCatching {
+                val f = File(path)
+                if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
+            }.getOrNull()
+        }
     }
 
     val query = state.startSearchQuery.trim()
@@ -168,21 +208,70 @@ fun StartMenuOverlay(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Search Box
-            OutlinedTextField(
-                value = state.startSearchQuery,
-                onValueChange = onSearchChange,
-                singleLine = true,
-                placeholder = { Text("Search Windows Shell, Android apps, and files", fontSize = 12.sp) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
+            // Search Box + Filter Dropdown
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = state.startSearchQuery,
+                    onValueChange = onSearchChange,
+                    singleLine = true,
+                    placeholder = { Text("Search Windows Shell, Android apps, and files", fontSize = 12.sp) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(searchFocusRequester)
+                )
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = palette.cardBg,
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.clickable { filterDropdownOpen = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FilterList,
+                                contentDescription = "Filter",
+                                tint = palette.accent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = state.startMenuFilter.label,
+                                color = palette.textPrimary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = filterDropdownOpen,
+                        onDismissRequest = { filterDropdownOpen = false },
+                        containerColor = palette.flyoutBg
+                    ) {
+                        StartMenuFilter.entries.forEach { f ->
+                            DropdownMenuItem(
+                                text = { Text(f.label, fontSize = 12.sp) },
+                                onClick = {
+                                    filterDropdownOpen = false
+                                    onSelectFilter(f)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
 
             // Strict Separation Tabs: Windows Shell | Android Apps
             Row(
@@ -357,14 +446,14 @@ fun StartMenuOverlay(
 
                 if (!state.startShowAllApps) {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
+                        columns = GridCells.Fixed(gridColumns),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(126.dp),
+                            .height(132.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(allEntries.take(8)) { app ->
+                        items(allEntries) { app ->
                             Column(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
@@ -388,6 +477,36 @@ fun StartMenuOverlay(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                        }
+                    }
+
+                    if (state.personalization.webApps.isNotEmpty() || state.startMenuFilter == StartMenuFilter.WORK_PINNED) {
+                        if (state.personalization.webApps.isNotEmpty()) {
+                            Text(
+                                text = "Installed Web Apps",
+                                color = palette.textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                state.personalization.webApps.take(4).forEach { wa ->
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = palette.cardBg,
+                                        border = BorderStroke(1.dp, palette.border),
+                                        modifier = Modifier.clickable { onOpenWebApp(wa) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            AeroGlyphIcon(DesktopGlyph.WEB_APP, size = 15.dp, accent = palette.accent)
+                                            Text(wa.name, color = palette.textPrimary, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -498,27 +617,42 @@ fun StartMenuOverlay(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable { onLaunchApp(WindowKind.ABOUT, null, null) }
+                        .clickable { onLaunchApp(WindowKind.SETTINGS, null, SettingsCategory.ACCOUNTS) }
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .background(palette.accent.copy(alpha = 0.24f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "AP",
-                            color = palette.accent,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
+                    if (avatarBitmap != null) {
+                        Image(
+                            bitmap = avatarBitmap,
+                            contentDescription = state.personalization.profileName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(26.dp).clip(CircleShape)
                         )
+                    } else {
+                        val initials = state.personalization.profileName
+                            .split(' ')
+                            .filter { it.isNotBlank() }
+                            .take(2)
+                            .joinToString("") { it.first().uppercaseChar().toString() }
+                            .ifEmpty { "AD" }
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .background(palette.accent.copy(alpha = 0.24f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = initials,
+                                color = palette.accent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                     Column {
                         Text(
-                            text = "Always Possible",
+                            text = state.personalization.profileName,
                             color = palette.textPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
@@ -1019,7 +1153,7 @@ fun CalendarNotificationFlyout(
     Surface(
         modifier = modifier
             .width(300.dp)
-            .heightIn(max = 315.dp)
+            .heightIn(max = 360.dp)
             .padding(end = 10.dp, bottom = 50.dp),
         shape = RoundedCornerShape(10.dp),
         color = palette.flyoutBg,
@@ -1030,8 +1164,50 @@ fun CalendarNotificationFlyout(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
                 .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            Text(monthHeader, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                listOf("Su", "Mo", "Tu", "We", "Th", "Fr", "Sa").forEach { d ->
+                    Text(d, color = palette.textSecondary, fontSize = 10.sp, modifier = Modifier.width(22.dp), textAlign = TextAlign.Center)
+                }
+            }
+
+            val totalCells = firstOffset + daysInMonth
+            val rows = (totalCells + 6) / 7
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (r in 0 until rows) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                        for (c in 0..6) {
+                            val cellIdx = r * 7 + c
+                            val dayNum = cellIdx - firstOffset + 1
+                            val isToday = dayNum == todayDay
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .background(
+                                        if (isToday) palette.accent else Color.Transparent,
+                                        CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (dayNum in 1..daysInMonth) {
+                                    Text(
+                                        text = dayNum.toString(),
+                                        color = if (isToday) Color.White else palette.textPrimary,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = palette.border)
+
             Text("Notifications", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             state.notifications.forEach { n ->
                 Surface(
@@ -1063,48 +1239,6 @@ fun CalendarNotificationFlyout(
                         Column {
                             Text(n.title, color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             Text(n.detail, color = palette.textSecondary, fontSize = 10.sp)
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = palette.border)
-
-            Text(monthHeader, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-                listOf("Su", "Mo", "Tu", "We", "Th", "Fr", "Sa").forEach { d ->
-                    Text(d, color = palette.textSecondary, fontSize = 10.sp, modifier = Modifier.width(22.dp), textAlign = TextAlign.Center)
-                }
-            }
-
-            val totalCells = firstOffset + daysInMonth
-            val rows = (totalCells + 6) / 7
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                for (r in 0 until rows) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-                        for (c in 0..6) {
-                            val cellIdx = r * 7 + c
-                            val dayNum = cellIdx - firstOffset + 1
-                            val isToday = dayNum == todayDay
-                            Box(
-                                modifier = Modifier
-                                    .size(21.dp)
-                                    .background(
-                                        if (isToday) palette.accent else Color.Transparent,
-                                        CircleShape
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (dayNum in 1..daysInMonth) {
-                                    Text(
-                                        text = dayNum.toString(),
-                                        color = if (isToday) Color.White else palette.textPrimary,
-                                        fontSize = 10.sp,
-                                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -1294,7 +1428,7 @@ fun LockScreenOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Always Possible",
+                    text = state.personalization.profileName,
                     color = Color.White,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold

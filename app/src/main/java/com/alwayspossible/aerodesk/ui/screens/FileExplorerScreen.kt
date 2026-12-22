@@ -29,10 +29,14 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
@@ -261,6 +265,74 @@ fun FileExplorerScreen(
     val hasSelection = state.explorerSelectedRelPath != null
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Explorer Top Tab Bar (+ / close)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.titleBarBg)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            state.explorerTabs.forEachIndexed { idx, tab ->
+                val active = idx == state.activeExplorerTabIndex
+                Row(
+                    modifier = Modifier
+                        .widthIn(min = 95.dp, max = 170.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (active) palette.cardBg else palette.sidebarBg)
+                        .border(
+                            1.dp,
+                            if (active) palette.accent.copy(alpha = 0.7f) else palette.border,
+                            RoundedCornerShape(5.dp)
+                        )
+                        .clickable { controller.selectExplorerTab(idx) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = tab.label,
+                        color = if (active) palette.textPrimary else palette.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (state.explorerTabs.size > 1) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close tab",
+                            tint = palette.textSecondary,
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clickable { controller.closeExplorerTab(idx) }
+                        )
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(palette.cardBg)
+                    .border(1.dp, palette.border, RoundedCornerShape(4.dp))
+                    .clickable { controller.addExplorerTab(ExplorerLocation.HOME) },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "New Explorer tab",
+                    tint = palette.textPrimary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+
+        HorizontalDivider(color = palette.border)
+
         // Top Command Bar
         Row(
             modifier = Modifier

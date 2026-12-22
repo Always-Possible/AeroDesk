@@ -11,9 +11,13 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
@@ -38,7 +42,11 @@ enum class DesktopGlyph {
     APPS_RUNTIMES,
     ABOUT,
     FOLDER,
-    DOCUMENT
+    DOCUMENT,
+    BROWSER,
+    NOTEPAD,
+    MUSIC,
+    WEB_APP
 }
 
 @Composable
@@ -192,6 +200,46 @@ fun AeroGlyphIcon(
                     imageVector = Icons.Rounded.Description,
                     contentDescription = null,
                     tint = Color(0xFF93C5FD),
+                    modifier = Modifier.fillMaxSize(0.88f)
+                )
+            }
+        }
+        DesktopGlyph.BROWSER -> {
+            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Public,
+                    contentDescription = null,
+                    tint = Color(0xFF38BDF8),
+                    modifier = Modifier.fillMaxSize(0.90f)
+                )
+            }
+        }
+        DesktopGlyph.NOTEPAD -> {
+            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.EditNote,
+                    contentDescription = null,
+                    tint = Color(0xFF60A5FA),
+                    modifier = Modifier.fillMaxSize(0.92f)
+                )
+            }
+        }
+        DesktopGlyph.MUSIC -> {
+            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = Color(0xFFF472B6),
+                    modifier = Modifier.fillMaxSize(0.88f)
+                )
+            }
+        }
+        DesktopGlyph.WEB_APP -> {
+            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Language,
+                    contentDescription = null,
+                    tint = accent,
                     modifier = Modifier.fillMaxSize(0.88f)
                 )
             }

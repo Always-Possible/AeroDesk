@@ -50,7 +50,9 @@ import com.alwayspossible.aerodesk.state.DesktopSortMode
 import com.alwayspossible.aerodesk.state.ExplorerLocation
 import com.alwayspossible.aerodesk.state.PersonalizationState
 import com.alwayspossible.aerodesk.state.SettingsCategory
+import com.alwayspossible.aerodesk.state.WebAppShortcut
 import com.alwayspossible.aerodesk.state.WindowKind
+import com.alwayspossible.aerodesk.ui.theme.AeroSansFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
 import com.alwayspossible.aerodesk.workspace.WorkspaceEntry
 
@@ -66,22 +68,28 @@ private data class BuiltinDesktopShortcut(
 fun DesktopSurface(
     personalization: PersonalizationState,
     desktopFolders: List<WorkspaceEntry>,
+    hasClipboard: Boolean,
     selectedId: String?,
     onSelect: (String?) -> Unit,
     onDismissOverlays: () -> Unit,
     onOpenWindow: (WindowKind, ExplorerLocation?, SettingsCategory?) -> Unit,
+    onOpenWebApp: (WebAppShortcut) -> Unit,
+    onOpenWebAppInstaller: () -> Unit,
     onOpenWorkspaceFolder: (String) -> Unit,
     onChangeIconSize: (DesktopIconSize) -> Unit,
     onToggleShowIcons: (Boolean) -> Unit,
     onSortDesktop: (DesktopSortMode) -> Unit,
     onRefreshDesktop: () -> Unit,
+    onPasteToDesktop: () -> Unit,
     onCreateDesktopFolder: (String) -> Unit,
+    onCreateDesktopTextDoc: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAeroPalette.current
     var contextMenuExpanded by remember { mutableStateOf(false) }
     var viewSubmenu by remember { mutableStateOf(false) }
     var sortSubmenu by remember { mutableStateOf(false) }
+    var newSubmenu by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("New folder") }
 
@@ -92,6 +100,15 @@ fun DesktopSurface(
             },
             BuiltinDesktopShortcut("explorer", "File Explorer", DesktopGlyph.FILE_EXPLORER) {
                 onOpenWindow(WindowKind.EXPLORER, ExplorerLocation.HOME, null)
+            },
+            BuiltinDesktopShortcut("browser", "AeroBrowser", DesktopGlyph.BROWSER) {
+                onOpenWindow(WindowKind.BROWSER, null, null)
+            },
+            BuiltinDesktopShortcut("notepad", "AeroNotepad", DesktopGlyph.NOTEPAD) {
+                onOpenWindow(WindowKind.NOTEPAD, null, null)
+            },
+            BuiltinDesktopShortcut("music", "AeroMusic", DesktopGlyph.MUSIC) {
+                onOpenWindow(WindowKind.MUSIC, null, null)
             },
             BuiltinDesktopShortcut("recycle", "Recycle Bin", DesktopGlyph.RECYCLE_BIN) {
                 onOpenWindow(WindowKind.EXPLORER, ExplorerLocation.RECYCLE_BIN, null)
@@ -154,6 +171,7 @@ fun DesktopSurface(
                             contextMenuExpanded = true
                             viewSubmenu = false
                             sortSubmenu = false
+                            newSubmenu = false
                         }
                     }
                 }
@@ -170,6 +188,7 @@ fun DesktopSurface(
                     contextMenuExpanded = true
                     viewSubmenu = false
                     sortSubmenu = false
+                    newSubmenu = false
                 }
             )
     ) {
@@ -198,6 +217,27 @@ fun DesktopSurface(
                         },
                         onDoubleTap = { item.onOpen() },
                         onLongPress = { onSelect(item.id) }
+                    )
+                }
+
+                personalization.webApps.filter { it.showOnDesktop }.forEach { webApp ->
+                    val waId = "wa:${webApp.id}"
+                    DesktopIconCell(
+                        label = webApp.name,
+                        glyph = DesktopGlyph.WEB_APP,
+                        iconSize = personalization.desktopIconSize,
+                        selected = selectedId == waId,
+                        singleTapOpen = personalization.singleTapOpen,
+                        accent = palette.accent,
+                        onTap = {
+                            if (personalization.singleTapOpen) {
+                                onOpenWebApp(webApp)
+                            } else {
+                                onSelect(waId)
+                            }
+                        },
+                        onDoubleTap = { onOpenWebApp(webApp) },
+                        onLongPress = { onSelect(waId) }
                     )
                 }
 
@@ -243,7 +283,7 @@ fun DesktopSurface(
                 offset = DpOffset(12.dp, 12.dp),
                 containerColor = palette.flyoutBg
             ) {
-                if (!viewSubmenu && !sortSubmenu) {
+                if (!viewSubmenu && !sortSubmenu && !newSubmenu) {
                     DropdownMenuItem(
                         text = { Text("View  ›", fontSize = 12.sp) },
                         onClick = { viewSubmenu = true }
@@ -259,13 +299,18 @@ fun DesktopSurface(
                             contextMenuExpanded = false
                         }
                     )
+                    DropdownMenuItem(
+                        text = { Text("Paste", fontSize = 12.sp) },
+                        enabled = hasClipboard,
+                        onClick = {
+                            onPasteToDesktop()
+                            contextMenuExpanded = false
+                        }
+                    )
                     HorizontalDivider(color = palette.border)
                     DropdownMenuItem(
-                        text = { Text("New folder", fontSize = 12.sp) },
-                        onClick = {
-                            contextMenuExpanded = false
-                            showNewFolderDialog = true
-                        }
+                        text = { Text("New  ›", fontSize = 12.sp) },
+                        onClick = { newSubmenu = true }
                     )
                     HorizontalDivider(color = palette.border)
                     DropdownMenuItem(
@@ -280,6 +325,35 @@ fun DesktopSurface(
                         onClick = {
                             contextMenuExpanded = false
                             onOpenWindow(WindowKind.SETTINGS, null, SettingsCategory.PERSONALIZATION)
+                        }
+                    )
+                } else if (newSubmenu) {
+                    DropdownMenuItem(
+                        text = { Text("‹ Back", fontSize = 12.sp) },
+                        onClick = { newSubmenu = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Folder", fontSize = 12.sp) },
+                        onClick = {
+                            contextMenuExpanded = false
+                            newSubmenu = false
+                            showNewFolderDialog = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Text Document", fontSize = 12.sp) },
+                        onClick = {
+                            contextMenuExpanded = false
+                            newSubmenu = false
+                            onCreateDesktopTextDoc()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Web App", fontSize = 12.sp) },
+                        onClick = {
+                            contextMenuExpanded = false
+                            newSubmenu = false
+                            onOpenWebAppInstaller()
                         }
                     )
                 } else if (viewSubmenu) {
@@ -365,7 +439,7 @@ private fun DesktopIconCell(
             Text(
                 text = label,
                 style = TextStyle(
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = AeroSansFamily,
                     fontSize = 11.sp,
                     lineHeight = 13.sp,
                     color = Color.White,

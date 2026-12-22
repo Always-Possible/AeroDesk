@@ -2,7 +2,12 @@
 
 # Preserve AeroDesk app, profiler, privilege bridge, host bridge, backend stubs, and manifests
 -keep class com.alwayspossible.aerodesk.** { *; }
+-keep class com.alwayspossible.aerodesk.hostbridge.vd.VdDaemon { *; }
+-keep class com.alwayspossible.aerodesk.hostbridge.vd.VirtualDisplaySession { *; }
 -keep class androidx.core.content.FileProvider { *; }
+-keep class android.webkit.WebView** { *; }
+-keep class android.webkit.WebViewClient { *; }
+-keep class android.webkit.WebChromeClient { *; }
 -keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
 
 # Preserve Android SDK org.json & EGL/GLES interop classes

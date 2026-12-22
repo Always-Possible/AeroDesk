@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -58,6 +59,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 enum class WindowKind(val defaultTitle: String, val glyph: DesktopGlyph) {
     EXPLORER("File Explorer", DesktopGlyph.FILE_EXPLORER),
+    BROWSER("AeroBrowser", DesktopGlyph.BROWSER),
+    NOTEPAD("AeroNotepad", DesktopGlyph.NOTEPAD),
+    MUSIC("AeroMusic", DesktopGlyph.MUSIC),
     TERMINAL("AeroDesk Terminal", DesktopGlyph.TERMINAL),
     TASK_MANAGER("Task Manager", DesktopGlyph.TASK_MANAGER),
     SETTINGS("Settings", DesktopGlyph.SETTINGS),
@@ -70,6 +74,21 @@ enum class StartMenuTab(val label: String) {
     WINDOWS_SHELL("Windows Shell"),
     ANDROID_APPS("Android Apps")
 }
+
+enum class StartMenuFilter(val label: String) {
+    ALL("All"),
+    DESKTOP("Desktop"),
+    ANDROID_APPS("Android Apps"),
+    WORK_PINNED("Work/Pinned")
+}
+
+data class ExplorerTab(
+    val id: String,
+    val label: String,
+    val location: ExplorerLocation,
+    val relPath: String,
+    val phoneRelPath: String = ""
+)
 
 enum class SnapLayout {
     NONE,
@@ -92,7 +111,8 @@ data class DesktopWindow(
     val maximized: Boolean = false,
     val snapLayout: SnapLayout = SnapLayout.NONE,
     val zIndex: Int = 1,
-    val embeddedSessionId: String? = null
+    val embeddedSessionId: String? = null,
+    val standaloneWebApp: WebAppShortcut? = null
 )
 
 enum class ExplorerLocation(val label: String, val relPath: String?) {
@@ -203,6 +223,9 @@ data class AeroDeskUiState(
     val androidApps: List<InstalledAndroidApp> = emptyList(),
     val androidAppsLoading: Boolean = true,
     val startMenuTab: StartMenuTab = StartMenuTab.WINDOWS_SHELL,
+    val startMenuFilter: StartMenuFilter = StartMenuFilter.ALL,
+    val webAppInstallerOpen: Boolean = false,
+    val pendingNotepadFilePath: String? = null,
     // Desktop & Overlays
     val desktopFolders: List<WorkspaceEntry> = emptyList(),
     val desktopSortMode: DesktopSortMode = DesktopSortMode.NAME,
@@ -230,6 +253,15 @@ data class AeroDeskUiState(
     val phoneRestrictedNotice: String? = null,
     val explorerLocation: ExplorerLocation = ExplorerLocation.THIS_PC,
     val explorerRelPath: String = "Desktop",
+    val explorerTabs: List<ExplorerTab> = listOf(
+        ExplorerTab(
+            id = "tab-main",
+            label = ExplorerLocation.THIS_PC.label,
+            location = ExplorerLocation.THIS_PC,
+            relPath = "Desktop"
+        )
+    ),
+    val activeExplorerTabIndex: Int = 0,
     val explorerEntries: List<WorkspaceEntry> = emptyList(),
     val explorerBackStack: List<Pair<ExplorerLocation, String>> = emptyList(),
     val explorerForwardStack: List<Pair<ExplorerLocation, String>> = emptyList(),
@@ -422,8 +454,13 @@ class AeroDeskController(
 
     fun injectEmbeddedTap(displayId: Int, normX: Float, normY: Float) {
         if (displayId <= 0) return
-        val xPx = (normX * EMBEDDED_WIDTH_PX).toInt().coerceIn(0, EMBEDDED_WIDTH_PX - 1)
-        val yPx = (normY * EMBEDDED_HEIGHT_PX).toInt().coerceIn(0, EMBEDDED_HEIGHT_PX - 1)
+        val session = activeEmbeddedSessions.values.firstOrNull {
+            it.state.value.displayId == displayId
+        }
+        val targetW = session?.widthPx ?: EMBEDDED_WIDTH_PX
+        val targetH = session?.heightPx ?: EMBEDDED_HEIGHT_PX
+        val xPx = (normX * targetW).toInt().coerceIn(0, targetW - 1)
+        val yPx = (normY * targetH).toInt().coerceIn(0, targetH - 1)
         scope.launch {
             freeformHelper.injectDisplayTap(
                 displayId = displayId,
@@ -522,13 +559,18 @@ class AeroDeskController(
         val appLabel = state.androidApps.firstOrNull { it.packageName == packageName }?.label ?: packageName
         val sessionId = "${System.currentTimeMillis()}_${activeEmbeddedSessions.size + 1}"
         val targetFps = state.personalization.embeddedTargetFps
+        val desktopProfilePkg = isDesktopLayoutPackage(packageName)
+        val vdWidth = if (desktopProfilePkg) 1280 else EMBEDDED_WIDTH_PX
+        val vdHeight = if (desktopProfilePkg) 720 else EMBEDDED_HEIGHT_PX
+        val vdDpi = if (desktopProfilePkg) 160 else 240
         val session = VirtualDisplaySession(
             context = appContext,
             sessionId = sessionId,
             packageName = packageName,
             appLabel = appLabel,
-            widthPx = EMBEDDED_WIDTH_PX,
-            heightPx = EMBEDDED_HEIGHT_PX,
+            widthPx = vdWidth,
+            heightPx = vdHeight,
+            densityDpi = vdDpi,
             initialFps = targetFps
         )
 
@@ -651,6 +693,135 @@ class AeroDeskController(
 
     fun setStartMenuTab(tab: StartMenuTab) {
         _uiState.update { it.copy(startMenuTab = tab) }
+    }
+
+    fun setStartMenuFilter(filter: StartMenuFilter) {
+        _uiState.update {
+            val mappedTab = when (filter) {
+                StartMenuFilter.ANDROID_APPS -> StartMenuTab.ANDROID_APPS
+                StartMenuFilter.DESKTOP, StartMenuFilter.WORK_PINNED -> StartMenuTab.WINDOWS_SHELL
+                StartMenuFilter.ALL -> it.startMenuTab
+            }
+            it.copy(startMenuFilter = filter, startMenuTab = mappedTab)
+        }
+    }
+
+    fun setWebAppInstallerOpen(open: Boolean) {
+        _uiState.update { it.copy(webAppInstallerOpen = open) }
+    }
+
+    fun installWebApp(shortcut: WebAppShortcut, openImmediately: Boolean = true) {
+        updatePersonalization { p ->
+            p.copy(webApps = (p.webApps.filterNot { it.id == shortcut.id } + shortcut))
+        }
+        _uiState.update { it.copy(webAppInstallerOpen = false) }
+        if (openImmediately) {
+            openWebApp(shortcut)
+        }
+    }
+
+    fun removeWebApp(id: String) {
+        updatePersonalization { p ->
+            p.copy(webApps = p.webApps.filterNot { it.id == id })
+        }
+    }
+
+    fun openWebApp(shortcut: WebAppShortcut) {
+        val compactLandscape = viewportHeightDp < 520f
+        val winId = "win-webapp-${shortcut.id}"
+        _uiState.update { state ->
+            val z = nextZIndex++
+            val existing = state.windows.firstOrNull { it.id == winId }
+            val updatedWindows = if (existing != null) {
+                state.windows.map {
+                    if (it.id == winId) it.copy(minimized = false, zIndex = z) else it
+                }
+            } else {
+                val offset = (state.windows.size % 4) * 22f
+                state.windows + DesktopWindow(
+                    id = winId,
+                    kind = WindowKind.BROWSER,
+                    title = shortcut.name,
+                    xDp = 24f + offset,
+                    yDp = 16f + offset,
+                    widthDp = (viewportWidthDp * 0.74f).coerceIn(320f, 700f),
+                    heightDp = (viewportHeightDp * 0.82f).coerceIn(240f, 480f),
+                    maximized = compactLandscape,
+                    snapLayout = if (compactLandscape) SnapLayout.FULL else SnapLayout.NONE,
+                    zIndex = z,
+                    standaloneWebApp = shortcut
+                )
+            }
+            state.copy(
+                windows = updatedWindows,
+                startMenuOpen = false,
+                startPowerMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false
+            )
+        }
+        syncEmbeddedFocusAndThrottling()
+    }
+
+    fun openFileInNotepad(file: File) {
+        _uiState.update { it.copy(pendingNotepadFilePath = file.absolutePath) }
+        openWindow(WindowKind.NOTEPAD)
+    }
+
+    fun clearPendingNotepadFile() {
+        _uiState.update { it.copy(pendingNotepadFilePath = null) }
+    }
+
+    fun addExplorerTab(location: ExplorerLocation = ExplorerLocation.HOME) {
+        val nextId = "tab-${System.currentTimeMillis()}"
+        val rel = location.relPath ?: "Desktop"
+        _uiState.update { state ->
+            val nextTabs = state.explorerTabs + ExplorerTab(
+                id = nextId,
+                label = location.label,
+                location = location,
+                relPath = rel
+            )
+            state.copy(
+                explorerTabs = nextTabs,
+                activeExplorerTabIndex = nextTabs.lastIndex
+            )
+        }
+        navigateExplorer(location, rel, pushHistory = false)
+    }
+
+    fun selectExplorerTab(index: Int) {
+        val tab = _uiState.value.explorerTabs.getOrNull(index) ?: return
+        _uiState.update { it.copy(activeExplorerTabIndex = index) }
+        val explicitRel = if (tab.location == ExplorerLocation.PHONE_STORAGE) tab.phoneRelPath else tab.relPath
+        navigateExplorer(tab.location, explicitRel, pushHistory = false)
+    }
+
+    fun closeExplorerTab(index: Int) {
+        val tabs = _uiState.value.explorerTabs
+        if (tabs.size <= 1 || index !in tabs.indices) return
+        val nextTabs = tabs.toMutableList().apply { removeAt(index) }
+        val currentIdx = _uiState.value.activeExplorerTabIndex
+        val nextActive = when {
+            currentIdx == index -> (index - 1).coerceAtLeast(0)
+            currentIdx > index -> currentIdx - 1
+            else -> currentIdx
+        }.coerceIn(0, nextTabs.lastIndex)
+        _uiState.update { it.copy(explorerTabs = nextTabs, activeExplorerTabIndex = nextActive) }
+        val target = nextTabs[nextActive]
+        val explicitRel = if (target.location == ExplorerLocation.PHONE_STORAGE) target.phoneRelPath else target.relPath
+        navigateExplorer(target.location, explicitRel, pushHistory = false)
+    }
+
+    private fun isDesktopLayoutPackage(packageName: String): Boolean {
+        val lower = packageName.lowercase()
+        val keywords = listOf(
+            "chrome", "browser", "firefox", "edge", "brave", "vivaldi", "opera",
+            "docs", "sheets", "office", "slack", "teams", "notion", "obsidian", "code"
+        )
+        return keywords.any { lower.contains(it) }
     }
 
     // Phone Storage Permission
@@ -1013,6 +1184,14 @@ class AeroDeskController(
         }
     }
 
+    fun importAvatar(uri: Uri) {
+        scope.launch(Dispatchers.IO) {
+            personalizationPrefs.importAvatar(uri).onSuccess { path ->
+                updatePersonalization { it.copy(avatarPath = path) }
+            }
+        }
+    }
+
     // Desktop icons & sorting
     fun refreshDesktopFolders() {
         val entries = workspaceFs.list("Desktop").getOrDefault(emptyList())
@@ -1040,6 +1219,25 @@ class AeroDeskController(
             if (_uiState.value.explorerLocation == ExplorerLocation.DESKTOP) {
                 refreshExplorer()
             }
+        }
+    }
+
+    fun createDesktopTextDocument(baseName: String = "New Text Document.txt") {
+        val dir = workspaceFs.resolveSafe("Desktop") ?: return
+        var target = File(dir, baseName)
+        var counter = 2
+        while (target.exists() && counter < 50) {
+            val stem = baseName.substringBeforeLast('.')
+            val ext = baseName.substringAfterLast('.', "txt")
+            target = File(dir, "$stem ($counter).$ext")
+            counter++
+        }
+        runCatching { target.writeText("", Charsets.UTF_8) }.onSuccess {
+            refreshDesktopFolders()
+            if (_uiState.value.explorerLocation == ExplorerLocation.DESKTOP) {
+                refreshExplorer()
+            }
+            openFileInNotepad(target)
         }
     }
 
@@ -1184,6 +1382,8 @@ class AeroDeskController(
             val z = nextZIndex++
             val existing = if (kind == WindowKind.ANDROID_EMBEDDED) {
                 null
+            } else if (kind == WindowKind.BROWSER) {
+                state.windows.firstOrNull { it.kind == WindowKind.BROWSER && it.standaloneWebApp == null }
             } else {
                 state.windows.firstOrNull { it.kind == kind }
             }
@@ -1537,12 +1737,27 @@ class AeroDeskController(
             val updatedWinTitle = state.windows.map { win ->
                 if (win.kind == WindowKind.EXPLORER) win.copy(title = location.label) else win
             }
+            val nextExplorerRel = if (location == ExplorerLocation.PHONE_STORAGE) state.explorerRelPath else targetRel
+            val nextPhoneRel = if (location == ExplorerLocation.PHONE_STORAGE) targetRel else state.phoneStorageRelPath
+            val updatedTabs = state.explorerTabs.mapIndexed { idx, tab ->
+                if (idx == state.activeExplorerTabIndex) {
+                    tab.copy(
+                        label = location.label,
+                        location = location,
+                        relPath = nextExplorerRel,
+                        phoneRelPath = nextPhoneRel
+                    )
+                } else {
+                    tab
+                }
+            }
             state.copy(
                 windows = updatedWinTitle,
                 hasPhoneStoragePermission = hasPhonePerm,
                 explorerLocation = location,
-                explorerRelPath = if (location == ExplorerLocation.PHONE_STORAGE) state.explorerRelPath else targetRel,
-                phoneStorageRelPath = if (location == ExplorerLocation.PHONE_STORAGE) targetRel else state.phoneStorageRelPath,
+                explorerRelPath = nextExplorerRel,
+                phoneStorageRelPath = nextPhoneRel,
+                explorerTabs = updatedTabs,
                 phoneRestrictedNotice = restrictedNotice,
                 explorerEntries = sortEntries(entries, state.explorerSortMode),
                 explorerBackStack = back,
@@ -1817,6 +2032,29 @@ class AeroDeskController(
             refreshExplorer()
         }.onFailure { err ->
             _uiState.update { it.copy(explorerStatusMessage = err.message) }
+        }
+    }
+
+    fun pasteIntoDesktop() {
+        val state = _uiState.value
+        val clip = state.explorerClipboard ?: return
+        if (clip.isPhoneStorage) {
+            _uiState.update {
+                it.copy(explorerStatusMessage = "Select a folder in D: to paste Phone Storage items.")
+            }
+            return
+        }
+        workspaceFs.copyOrMove(clip.relativePath, "Desktop", move = clip.isCut).onSuccess {
+            _uiState.update {
+                it.copy(
+                    explorerClipboard = if (clip.isCut) null else clip,
+                    explorerStatusMessage = "Pasted '${clip.name}' to Desktop"
+                )
+            }
+            refreshDesktopFolders()
+            if (state.explorerLocation == ExplorerLocation.DESKTOP) {
+                refreshExplorer()
+            }
         }
     }
 

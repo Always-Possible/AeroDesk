@@ -18,8 +18,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import com.alwayspossible.aerodesk.state.PersonalizationState
-import com.alwayspossible.aerodesk.state.ThemeMode
+import com.alwayspossible.aerodesk.state.WallpaperFit
 import com.alwayspossible.aerodesk.state.WallpaperPreset
+import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
 import java.io.File
 
 @Composable
@@ -27,7 +28,7 @@ fun WallpaperBackground(
     personalization: PersonalizationState,
     modifier: Modifier = Modifier
 ) {
-    val isDark = personalization.themeMode == ThemeMode.DARK
+    val isDark = LocalAeroPalette.current.isDark
     val customBitmap = remember(personalization.customWallpaperPath, personalization.wallpaperPreset) {
         if (personalization.wallpaperPreset == WallpaperPreset.CUSTOM_IMAGE &&
             !personalization.customWallpaperPath.isNullOrBlank()
@@ -43,14 +44,100 @@ fun WallpaperBackground(
 
     Box(modifier = modifier.fillMaxSize()) {
         if (customBitmap != null) {
+            val scale = when (personalization.wallpaperFit) {
+                WallpaperFit.FILL -> ContentScale.Crop
+                WallpaperFit.FIT -> ContentScale.Fit
+                WallpaperFit.CENTER -> ContentScale.Inside
+            }
             Image(
                 bitmap = customBitmap,
                 contentDescription = "Desktop Wallpaper",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                contentScale = scale,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(if (isDark) Color(0xFF090D16) else Color(0xFFE2E8F0))
             )
         } else {
             when (personalization.wallpaperPreset) {
+                WallpaperPreset.BLUE_WAVE -> {
+                    val baseBrush = if (isDark) {
+                        Brush.radialGradient(
+                            colors = listOf(Color(0xFF0F2547), Color(0xFF071124), Color(0xFF030712)),
+                            radius = 1600f
+                        )
+                    } else {
+                        Brush.radialGradient(
+                            colors = listOf(Color(0xFFD6E9FF), Color(0xFFBDD8FA), Color(0xFF9BC2F4)),
+                            radius = 1600f
+                        )
+                    }
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(baseBrush)
+                    ) {
+                        val w = size.width
+                        val h = size.height
+
+                        // Original procedural folded blue-wave petals
+                        val waveOuter = Path().apply {
+                            moveTo(w * 0.16f, h * 0.72f)
+                            cubicTo(w * 0.24f, h * 0.18f, w * 0.62f, h * 0.10f, w * 0.84f, h * 0.42f)
+                            cubicTo(w * 0.94f, h * 0.68f, w * 0.68f, h * 0.96f, w * 0.34f, h * 0.86f)
+                            close()
+                        }
+                        drawPath(
+                            path = waveOuter,
+                            brush = Brush.linearGradient(
+                                colors = if (isDark) {
+                                    listOf(Color(0xCC1D4ED8), Color(0x990284C7), Color(0x771E3A8A))
+                                } else {
+                                    listOf(Color(0xCC2563EB), Color(0x9938BDF8), Color(0x7760A5FA))
+                                },
+                                start = Offset(w * 0.2f, h * 0.15f),
+                                end = Offset(w * 0.85f, h * 0.85f)
+                            )
+                        )
+
+                        val waveFold = Path().apply {
+                            moveTo(w * 0.28f, h * 0.68f)
+                            cubicTo(w * 0.36f, h * 0.26f, w * 0.68f, h * 0.26f, w * 0.74f, h * 0.56f)
+                            cubicTo(w * 0.76f, h * 0.80f, w * 0.48f, h * 0.88f, w * 0.28f, h * 0.68f)
+                            close()
+                        }
+                        drawPath(
+                            path = waveFold,
+                            brush = Brush.linearGradient(
+                                colors = if (isDark) {
+                                    listOf(Color(0xD938BDF8), Color(0xBB1D4ED8), Color(0x880F172A))
+                                } else {
+                                    listOf(Color(0xCC7DD3FC), Color(0xBB3B82F6), Color(0x991D4ED8))
+                                },
+                                start = Offset(w * 0.32f, h * 0.24f),
+                                end = Offset(w * 0.74f, h * 0.82f)
+                            )
+                        )
+
+                        val waveInner = Path().apply {
+                            moveTo(w * 0.40f, h * 0.54f)
+                            cubicTo(w * 0.46f, h * 0.36f, w * 0.62f, h * 0.38f, w * 0.63f, h * 0.58f)
+                            cubicTo(w * 0.62f, h * 0.72f, w * 0.45f, h * 0.72f, w * 0.40f, h * 0.54f)
+                            close()
+                        }
+                        drawPath(
+                            path = waveInner,
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xCC60A5FA),
+                                    Color(0x881E40AF),
+                                    Color.Transparent
+                                ),
+                                center = Offset(w * 0.52f, h * 0.54f),
+                                radius = size.minDimension * 0.32f
+                            )
+                        )
+                    }
+                }
                 WallpaperPreset.SLATE_DARK -> {
                     val colors = if (isDark) {
                         listOf(Color(0xFF0B1120), Color(0xFF111827), Color(0xFF090D16))

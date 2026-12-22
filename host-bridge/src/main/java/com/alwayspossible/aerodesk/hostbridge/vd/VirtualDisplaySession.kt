@@ -54,14 +54,16 @@ class VirtualDisplaySession(
     val sessionId: String,
     val packageName: String,
     val appLabel: String,
-    private val widthPx: Int = 960,
-    private val heightPx: Int = 540,
+    val widthPx: Int = 960,
+    val heightPx: Int = 540,
+    private val densityDpi: Int = 240,
     private val initialFps: Int = 30
 ) {
     private val daemon = VdDaemon(
         context = context.applicationContext,
         widthPx = widthPx,
         heightPx = heightPx,
+        densityDpi = densityDpi,
         initialFps = initialFps
     )
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

@@ -15,13 +15,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -54,6 +58,7 @@ fun EmbeddedAppScreen(
 
     val sessionState by session.state.collectAsState()
     val fpsLabel = if (sessionState.paused) "Paused" else "${sessionState.currentFps} fps"
+    var tipMenuOpen by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -77,10 +82,40 @@ fun EmbeddedAppScreen(
                     fontFamily = AeroMonoFamily
                 )
             }
-            AeroOutlinedButton(
-                text = "Pop Out",
-                onClick = { controller.launchAndroidAppDirect(sessionState.packageName) }
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box {
+                    AeroOutlinedButton(
+                        text = "Menu",
+                        onClick = { tipMenuOpen = true }
+                    )
+                    DropdownMenu(
+                        expanded = tipMenuOpen,
+                        onDismissRequest = { tipMenuOpen = false },
+                        containerColor = palette.flyoutBg
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "Tip: In Chrome menu (⋮), enable 'Desktop site' for full PC tabs.",
+                                    fontSize = 11.sp
+                                )
+                            },
+                            onClick = { tipMenuOpen = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Pop Out (Fullscreen / Freeform)", fontSize = 12.sp) },
+                            onClick = {
+                                tipMenuOpen = false
+                                controller.launchAndroidAppDirect(sessionState.packageName)
+                            }
+                        )
+                    }
+                }
+                AeroOutlinedButton(
+                    text = "Pop Out",
+                    onClick = { controller.launchAndroidAppDirect(sessionState.packageName) }
+                )
+            }
         }
 
         HorizontalDivider(color = palette.border)

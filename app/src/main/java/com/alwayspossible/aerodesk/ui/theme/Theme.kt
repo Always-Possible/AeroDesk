@@ -3,6 +3,7 @@
 package com.alwayspossible.aerodesk.ui.theme
 
 import android.graphics.Typeface
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -89,10 +90,18 @@ val LocalAeroPalette = staticCompositionLocalOf {
     buildAeroPalette(PersonalizationState())
 }
 
-fun buildAeroPalette(personalization: PersonalizationState): AeroPalette {
+fun buildAeroPalette(
+    personalization: PersonalizationState,
+    systemInDark: Boolean = true
+): AeroPalette {
     val accent = Color(personalization.accentPreset.colorLong)
     val accentSoft = accent.copy(alpha = 0.78f)
-    val isDark = personalization.themeMode == ThemeMode.DARK
+    val isDark = when (personalization.themeMode) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> systemInDark
+    }
+    val transparent = personalization.transparencyEffect
 
     return if (isDark) {
         AeroPalette(
@@ -100,14 +109,14 @@ fun buildAeroPalette(personalization: PersonalizationState): AeroPalette {
             accent = accent,
             accentSoft = accentSoft,
             desktopFallback = Color(0xFF0D1117),
-            taskbarBg = Color(0xF518181B),
+            taskbarBg = if (transparent) Color(0xE818181B) else Color(0xFF18181B),
             taskbarBorder = Color(0x2EFFFFFF),
-            windowBg = Color(0xFF1C1C20),
+            windowBg = if (transparent) Color(0xFA1C1C20) else Color(0xFF1C1C20),
             titleBarBg = Color(0xFF17171B),
             titleBarFocusedBg = Color(0xFF222228),
-            sidebarBg = Color(0xFF16161A),
+            sidebarBg = if (transparent) Color(0xF516161A) else Color(0xFF16161A),
             cardBg = Color(0xFF25252B),
-            flyoutBg = Color(0xFA1E1E24),
+            flyoutBg = if (transparent) Color(0xF01E1E24) else Color(0xFF1E1E24),
             border = Color(0x2AFFFFFF),
             borderFocused = accent.copy(alpha = 0.80f),
             hoverBg = Color(0x1CFFFFFF),
@@ -123,14 +132,14 @@ fun buildAeroPalette(personalization: PersonalizationState): AeroPalette {
             accent = accent,
             accentSoft = accentSoft,
             desktopFallback = Color(0xFFE2E8F0),
-            taskbarBg = Color(0xF5F1F5F9),
+            taskbarBg = if (transparent) Color(0xEBF1F5F9) else Color(0xFFF1F5F9),
             taskbarBorder = Color(0x220F172A),
-            windowBg = Color(0xFFF3F3F3),
+            windowBg = if (transparent) Color(0xFAF3F3F3) else Color(0xFFF3F3F3),
             titleBarBg = Color(0xFFE9EDF2),
             titleBarFocusedBg = Color(0xFFFFFFFF),
-            sidebarBg = Color(0xFFECEFF4),
+            sidebarBg = if (transparent) Color(0xF5ECEFF4) else Color(0xFFECEFF4),
             cardBg = Color(0xFFFFFFFF),
-            flyoutBg = Color(0xFAF3F4F6),
+            flyoutBg = if (transparent) Color(0xF2F3F4F6) else Color(0xFFF3F4F6),
             border = Color(0x240F172A),
             borderFocused = accent.copy(alpha = 0.85f),
             hoverBg = Color(0x120F172A),
@@ -193,7 +202,7 @@ fun AeroDeskTheme(
     personalization: PersonalizationState = PersonalizationState(),
     content: @Composable () -> Unit
 ) {
-    val palette = buildAeroPalette(personalization)
+    val palette = buildAeroPalette(personalization, systemInDark = isSystemInDarkTheme())
     val colorScheme = if (palette.isDark) {
         darkColorScheme(
             primary = palette.accent,

@@ -3,10 +3,12 @@
 package com.alwayspossible.aerodesk.ui.screens
 
 import android.Manifest
+import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -43,6 +45,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,10 +57,16 @@ import com.alwayspossible.aerodesk.state.AeroDeskUiState
 import com.alwayspossible.aerodesk.state.AndroidAppLaunchMode
 import com.alwayspossible.aerodesk.state.ClockFormat
 import com.alwayspossible.aerodesk.state.DesktopIconSize
+import com.alwayspossible.aerodesk.state.DisplayOrientationMode
 import com.alwayspossible.aerodesk.state.ExplorerLocation
+import com.alwayspossible.aerodesk.state.IconPackMode
 import com.alwayspossible.aerodesk.state.SettingsCategory
+import com.alwayspossible.aerodesk.state.StartLayoutMode
+import com.alwayspossible.aerodesk.state.StatusbarMode
 import com.alwayspossible.aerodesk.state.TaskbarAlignment
+import com.alwayspossible.aerodesk.state.TaskbarSearchMode
 import com.alwayspossible.aerodesk.state.ThemeMode
+import com.alwayspossible.aerodesk.state.WallpaperFit
 import com.alwayspossible.aerodesk.state.WallpaperPreset
 import com.alwayspossible.aerodesk.state.WindowKind
 import com.alwayspossible.aerodesk.ui.components.AeroButton
@@ -69,6 +79,7 @@ import com.alwayspossible.aerodesk.ui.theme.AeroMonoFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
 import com.alwayspossible.aerodesk.workspace.StorageFormatter
 import org.json.JSONObject
+import java.io.File
 
 @Composable
 fun SettingsScreen(
@@ -83,6 +94,14 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) {
             controller.importCustomWallpaper(uri)
+        }
+    }
+
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            controller.importAvatar(uri)
         }
     }
 
@@ -238,16 +257,28 @@ fun SettingsScreen(
                 SettingsCategory.PERSONALIZATION -> {
                     val p = state.personalization
                     GlassCard {
-                        Text("Theme & Accent", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Colors & Theme", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             ThemeMode.entries.forEach { mode ->
                                 ChoiceChip(
-                                    label = if (mode == ThemeMode.DARK) "Dark" else "Light",
+                                    label = mode.label,
                                     selected = p.themeMode == mode,
                                     onClick = { controller.updatePersonalization { it.copy(themeMode = mode) } }
                                 )
                             }
                         }
+
+                        SettingSwitchRow(
+                            title = "Transparency / Blur Effect",
+                            subtitle = "Translucent Acrylic taskbar and flyouts (windows remain high-opacity for crisp text)",
+                            checked = p.transparencyEffect,
+                            onCheckedChange = { enabled ->
+                                controller.updatePersonalization { it.copy(transparencyEffect = enabled) }
+                            }
+                        )
 
                         Text("Accent Color", color = palette.textSecondary, fontSize = 12.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -283,6 +314,16 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                        Text("Custom Photo Fit", color = palette.textSecondary, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WallpaperFit.entries.forEach { fit ->
+                                ChoiceChip(
+                                    label = fit.label,
+                                    selected = p.wallpaperFit == fit,
+                                    onClick = { controller.updatePersonalization { it.copy(wallpaperFit = fit) } }
+                                )
+                            }
+                        }
                         AeroOutlinedButton(
                             text = "Browse Phone Photo...",
                             onClick = { wallpaperPicker.launch(arrayOf("image/*")) }
@@ -290,7 +331,28 @@ fun SettingsScreen(
                     }
 
                     GlassCard {
-                        Text("Taskbar & Desktop Icons", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Taskbar", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Search Button Mode", color = palette.textSecondary, fontSize = 12.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            TaskbarSearchMode.entries.forEach { mode ->
+                                ChoiceChip(
+                                    label = mode.label,
+                                    selected = p.taskbarSearchMode == mode,
+                                    onClick = { controller.updatePersonalization { it.copy(taskbarSearchMode = mode) } }
+                                )
+                            }
+                        }
+                        SettingSwitchRow(
+                            title = "Widgets Button",
+                            subtitle = "Show left Widgets / Weather shortcut on taskbar",
+                            checked = p.showWidgets,
+                            onCheckedChange = { show ->
+                                controller.updatePersonalization { it.copy(showWidgets = show) }
+                            }
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ChoiceChip("Taskbar: Center", p.taskbarAlignment == TaskbarAlignment.CENTER) {
                                 controller.updatePersonalization { it.copy(taskbarAlignment = TaskbarAlignment.CENTER) }
@@ -320,6 +382,27 @@ fun SettingsScreen(
                             checked = p.showDesktopIcons,
                             onCheckedChange = { show ->
                                 controller.updatePersonalization { it.copy(showDesktopIcons = show) }
+                            }
+                        )
+                    }
+
+                    GlassCard {
+                        Text("Start Menu Layout", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StartLayoutMode.entries.forEach { layout ->
+                                ChoiceChip(
+                                    label = layout.label,
+                                    selected = p.startLayoutMode == layout,
+                                    onClick = { controller.updatePersonalization { it.copy(startLayoutMode = layout) } }
+                                )
+                            }
+                        }
+                        SettingSwitchRow(
+                            title = "Search Layout Focus",
+                            subtitle = "Automatically focus the Start search field whenever Start opens",
+                            checked = p.startSearchFocus,
+                            onCheckedChange = { focus ->
+                                controller.updatePersonalization { it.copy(startSearchFocus = focus) }
                             }
                         )
                     }
@@ -446,22 +529,144 @@ fun SettingsScreen(
                     }
 
                     GlassCard {
-                        Text("Linux, Wine & Runtime Packs", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Web App Installer & Icon Pack", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "Import local .tar.gz/.zip packs, verify SHA-256, and manage Wine, Linux Dev, and dormant AVF slots.",
+                            text = "Install websites as standalone desktop windows, configure File Explorer options, or choose an icon theme.",
                             color = palette.textSecondary,
                             fontSize = 11.sp
                         )
-                        AeroButton(
-                            text = "Open Apps & Runtimes",
-                            onClick = { controller.openWindow(WindowKind.APPS_RUNTIMES) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AeroButton(
+                                text = "Install Web App...",
+                                onClick = { controller.setWebAppInstallerOpen(true) }
+                            )
+                            AeroOutlinedButton(
+                                text = "Open Apps & Runtimes",
+                                onClick = { controller.openWindow(WindowKind.APPS_RUNTIMES) }
+                            )
+                        }
+                        if (p.webApps.isNotEmpty()) {
+                            p.webApps.forEach { wa ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(wa.name, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        Text(wa.url, color = palette.textSecondary, fontSize = 10.sp)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        AeroOutlinedButton(text = "Open", onClick = { controller.openWebApp(wa) })
+                                        AeroOutlinedButton(text = "Remove", onClick = { controller.removeWebApp(wa.id) })
+                                    }
+                                }
+                            }
+                        }
+                        Text("Icon Pack Hook", color = palette.textSecondary, fontSize = 12.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            IconPackMode.entries.forEach { pack ->
+                                ChoiceChip(
+                                    label = pack.label,
+                                    selected = p.iconPackMode == pack,
+                                    onClick = { controller.updatePersonalization { it.copy(iconPackMode = pack) } }
+                                )
+                            }
+                        }
+                        SettingSwitchRow(
+                            title = "File Explorer: Show File Extensions",
+                            subtitle = "Display extensions like .txt, .json, and .apk",
+                            checked = p.explorerShowExtensions,
+                            onCheckedChange = { show ->
+                                controller.updatePersonalization { it.copy(explorerShowExtensions = show) }
+                            }
+                        )
+                        SettingSwitchRow(
+                            title = "File Explorer: Show Hidden Files",
+                            subtitle = "Show dotfiles inside workspace and Phone Storage (D:)",
+                            checked = p.explorerShowHidden,
+                            onCheckedChange = { show ->
+                                controller.updatePersonalization { it.copy(explorerShowHidden = show) }
+                            }
                         )
                     }
                 }
                 SettingsCategory.ACCOUNTS -> {
+                    val p = state.personalization
+                    var nameDraft by remember(p.profileName) { mutableStateOf(p.profileName) }
+                    val avatarBitmap = remember(p.avatarPath) {
+                        p.avatarPath?.let { path ->
+                            runCatching {
+                                val f = File(path)
+                                if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
+                            }.getOrNull()
+                        }
+                    }
+
                     GlassCard {
                         Text("Local Profile", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        KeyValueRow("Account", "Always Possible (Local Administrator)")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (avatarBitmap != null) {
+                                Image(
+                                    bitmap = avatarBitmap,
+                                    contentDescription = p.profileName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(48.dp).clip(CircleShape)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .background(palette.accent.copy(alpha = 0.24f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = p.profileName.take(2).uppercase(),
+                                        color = palette.accent,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(p.profileName, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AeroOutlinedButton(
+                                        text = "Choose Avatar...",
+                                        onClick = { avatarPicker.launch(arrayOf("image/*")) }
+                                    )
+                                    if (p.avatarPath != null) {
+                                        AeroOutlinedButton(
+                                            text = "Reset",
+                                            onClick = { controller.updatePersonalization { it.copy(avatarPath = null) } }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = nameDraft,
+                            onValueChange = { nameDraft = it },
+                            singleLine = true,
+                            label = { Text("Display Name", fontSize = 11.sp) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AeroButton(
+                                text = "Save Profile Name",
+                                onClick = {
+                                    val clean = nameDraft.trim().ifBlank { "Administrator" }
+                                    controller.updatePersonalization { it.copy(profileName = clean) }
+                                }
+                            )
+                        }
                         KeyValueRow("Privilege Mode", state.profile?.privilegeMode?.name ?: "STANDARD")
                     }
                 }
@@ -608,14 +813,67 @@ private fun SystemSettingsPane(
     val p = state.profile
 
     GlassCard {
+        val pState = state.personalization
         Text("Display", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+
+        Text("Desktop UI Scale", color = palette.textSecondary, fontSize = 12.sp)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                0.75f to "75% (Recommended)",
+                0.85f to "85%",
+                1.00f to "100%",
+                1.25f to "125%"
+            ).forEach { (scaleVal, label) ->
+                val selected = kotlin.math.abs(pState.uiScale - scaleVal) < 0.03f
+                ChoiceChip(
+                    label = label,
+                    selected = selected,
+                    onClick = { controller.updatePersonalization { it.copy(uiScale = scaleVal) } }
+                )
+            }
+        }
+
+        Text("Display Orientation & Statusbar", color = palette.textSecondary, fontSize = 12.sp)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            DisplayOrientationMode.entries.forEach { mode ->
+                ChoiceChip(
+                    label = mode.label,
+                    selected = pState.displayOrientation == mode,
+                    onClick = { controller.updatePersonalization { it.copy(displayOrientation = mode) } }
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            StatusbarMode.entries.forEach { mode ->
+                ChoiceChip(
+                    label = "Statusbar: ${mode.label}",
+                    selected = pState.statusbarMode == mode,
+                    onClick = { controller.updatePersonalization { it.copy(statusbarMode = mode) } }
+                )
+            }
+        }
+        SettingSwitchRow(
+            title = "Rotation Lock",
+            subtitle = "Keep current screen orientation locked when Display Orientation is Auto",
+            checked = pState.rotationLock,
+            onCheckedChange = { locked ->
+                controller.updatePersonalization { it.copy(rotationLock = locked) }
+            }
+        )
+
         Text(
-            text = "Brightness Preview (${(state.personalization.brightnessPreview * 100).toInt()}%)",
+            text = "Brightness Preview (${(pState.brightnessPreview * 100).toInt()}%)",
             color = palette.textSecondary,
             fontSize = 12.sp
         )
         SlimSlider(
-            value = state.personalization.brightnessPreview,
+            value = pState.brightnessPreview,
             onValueChange = { valNext ->
                 controller.updatePersonalization { it.copy(brightnessPreview = valNext) }
             },

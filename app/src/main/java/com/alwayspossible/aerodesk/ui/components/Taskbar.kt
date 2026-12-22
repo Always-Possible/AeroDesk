@@ -21,11 +21,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.foundation.border
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -48,7 +50,9 @@ import com.alwayspossible.aerodesk.state.ClockFormat
 import com.alwayspossible.aerodesk.state.DesktopWindow
 import com.alwayspossible.aerodesk.state.PersonalizationState
 import com.alwayspossible.aerodesk.state.TaskbarAlignment
+import com.alwayspossible.aerodesk.state.TaskbarSearchMode
 import com.alwayspossible.aerodesk.state.WindowKind
+import com.alwayspossible.aerodesk.ui.theme.AeroSansFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -93,12 +97,17 @@ fun Taskbar(
     val focusedWindowId = windows.filterNot { it.minimized }.maxByOrNull { it.zIndex }?.id
     val pinnedKinds = listOf(
         WindowKind.EXPLORER,
+        WindowKind.BROWSER,
         WindowKind.TERMINAL,
         WindowKind.TASK_MANAGER,
         WindowKind.SETTINGS
     )
-    val dynamicKinds = listOf(WindowKind.APPS_RUNTIMES, WindowKind.ABOUT)
-        .filter { kind -> windows.any { it.kind == kind } }
+    val dynamicKinds = listOf(
+        WindowKind.NOTEPAD,
+        WindowKind.MUSIC,
+        WindowKind.APPS_RUNTIMES,
+        WindowKind.ABOUT
+    ).filter { kind -> windows.any { it.kind == kind } }
     val embeddedWindows = windows.filter { it.kind == WindowKind.ANDROID_EMBEDDED }
 
     Column(
@@ -116,6 +125,24 @@ fun Taskbar(
                 .padding(start = 8.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (personalization.showWidgets) {
+                Box(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .clickable(onClick = onToggleCalendar)
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DashboardCustomize,
+                        contentDescription = "Widgets",
+                        tint = palette.accent,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+
             // Horizontally scrollable app strip so unlimited concurrent windows never overflow
             Box(
                 modifier = Modifier
@@ -146,19 +173,76 @@ fun Taskbar(
                         AeroStartEmblem(accent = palette.accent, size = 18.dp)
                     }
 
-                    TaskbarButton(
-                        active = false,
-                        hasIndicator = false,
-                        accent = palette.accent,
-                        hoverBg = palette.hoverBg,
-                        onClick = { onToggleStartMenu(true) }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = "Search",
-                            tint = palette.textPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    when (personalization.taskbarSearchMode) {
+                        TaskbarSearchMode.HIDE -> Unit
+                        TaskbarSearchMode.ICON_ONLY -> {
+                            TaskbarButton(
+                                active = false,
+                                hasIndicator = false,
+                                accent = palette.accent,
+                                hoverBg = palette.hoverBg,
+                                onClick = { onToggleStartMenu(true) }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "Search",
+                                    tint = palette.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        TaskbarSearchMode.ICON_AND_LABEL -> {
+                            Row(
+                                modifier = Modifier
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(palette.hoverBg)
+                                    .clickable { onToggleStartMenu(true) }
+                                    .padding(horizontal = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "Search",
+                                    tint = palette.textPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Search",
+                                    color = palette.textPrimary,
+                                    fontFamily = AeroSansFamily,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        TaskbarSearchMode.SEARCH_BOX -> {
+                            Row(
+                                modifier = Modifier
+                                    .width(140.dp)
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(palette.cardBg)
+                                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                                    .clickable { onToggleStartMenu(true) }
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "Search",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Search...",
+                                    color = palette.textSecondary,
+                                    fontFamily = AeroSansFamily,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
                     }
 
                     TaskbarButton(

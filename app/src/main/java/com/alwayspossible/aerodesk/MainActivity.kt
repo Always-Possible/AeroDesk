@@ -2,18 +2,22 @@
 
 package com.alwayspossible.aerodesk
 
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.alwayspossible.aerodesk.state.AeroDeskController
+import com.alwayspossible.aerodesk.state.DisplayOrientationMode
+import com.alwayspossible.aerodesk.state.StatusbarMode
 import com.alwayspossible.aerodesk.ui.AeroDeskShell
 import com.alwayspossible.aerodesk.ui.theme.AeroDeskTheme
 
@@ -34,7 +38,24 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by controller.uiState.collectAsState()
-            AeroDeskTheme(personalization = state.personalization) {
+            val p = state.personalization
+
+            LaunchedEffect(p.displayOrientation, p.rotationLock) {
+                requestedOrientation = when {
+                    p.displayOrientation == DisplayOrientationMode.LANDSCAPE ->
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    p.displayOrientation == DisplayOrientationMode.PORTRAIT ->
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    p.rotationLock -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
+                    else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+            }
+
+            LaunchedEffect(p.statusbarMode) {
+                applySystemBars(p.statusbarMode)
+            }
+
+            AeroDeskTheme(personalization = p) {
                 AeroDeskShell(controller = controller)
             }
         }
@@ -50,8 +71,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
-            applyImmersiveSystemBars()
+        if (hasFocus && ::controller.isInitialized) {
+            applySystemBars(controller.uiState.value.personalization.statusbarMode)
         }
     }
 
@@ -70,13 +91,19 @@ class MainActivity : ComponentActivity() {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-        applyImmersiveSystemBars()
+        applySystemBars(controller.uiState.value.personalization.statusbarMode)
     }
 
-    private fun applyImmersiveSystemBars() {
+    private fun applySystemBars(mode: StatusbarMode) {
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         insetsController.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        when (mode) {
+            StatusbarMode.HIDDEN -> insetsController.hide(WindowInsetsCompat.Type.systemBars())
+            StatusbarMode.SHOW_ON_TAP -> {
+                insetsController.show(WindowInsetsCompat.Type.statusBars())
+                insetsController.hide(WindowInsetsCompat.Type.navigationBars())
+            }
+        }
     }
 }
