@@ -38,17 +38,19 @@ class NetworkStatusObserver(
 
     fun start() {
         emitCurrent()
-        if (!registered && cm != null) {
+        val manager = cm ?: return
+        if (!registered) {
             runCatching {
-                cm.registerDefaultNetworkCallback(callback)
+                manager.registerDefaultNetworkCallback(callback)
                 registered = true
             }
         }
     }
 
     fun stop() {
-        if (registered && cm != null) {
-            runCatching { cm.unregisterNetworkCallback(callback) }
+        val manager = cm ?: return
+        if (registered) {
+            runCatching { manager.unregisterNetworkCallback(callback) }
             registered = false
         }
     }
