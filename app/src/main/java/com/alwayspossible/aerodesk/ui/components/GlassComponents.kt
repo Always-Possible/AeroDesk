@@ -2,6 +2,9 @@
 
 package com.alwayspossible.aerodesk.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,15 +22,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +68,195 @@ fun GlassCard(
         )
     }
 }
+
+@Composable
+fun Win11Card(
+    title: String,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    iconTint: Color? = null,
+    onClick: (() -> Unit)? = null,
+    showChevron: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    val palette = LocalAeroPalette.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { if (onClick != null) it.clickable(onClick = onClick) else it },
+        shape = RoundedCornerShape(6.dp),
+        color = palette.cardBg,
+        border = BorderStroke(1.dp, palette.border)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint ?: palette.accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    color = palette.textPrimary,
+                    fontFamily = AeroSansFamily,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        color = palette.textSecondary,
+                        fontFamily = AeroSansFamily,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+            if (trailing != null) {
+                trailing()
+            } else if (showChevron) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun Win11Switch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAeroPalette.current
+    val trackColor by animateColorAsState(
+        targetValue = when {
+            checked -> palette.accent
+            else -> Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 140),
+        label = "win11_switch_track"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 18.dp else 0.dp,
+        animationSpec = tween(durationMillis = 140),
+        label = "win11_switch_thumb"
+    )
+    val borderColor = if (checked) palette.accent else palette.textSecondary.copy(alpha = 0.65f)
+    val thumbColor = if (checked) Color(0xFF0B0F19) else palette.textSecondary.copy(alpha = 0.9f)
+
+    Box(
+        modifier = modifier
+            .width(36.dp)
+            .height(18.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(trackColor.copy(alpha = if (enabled) 1f else 0.45f))
+            .border(1.dp, borderColor.copy(alpha = if (enabled) 1f else 0.45f), RoundedCornerShape(9.dp))
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(horizontal = 3.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(12.dp)
+                .background(thumbColor, CircleShape)
+        )
+    }
+}
+
+@Composable
+fun Win11Slider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAeroPalette.current
+    val density = LocalDensity.current
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(20.dp)
+            .pointerInput(valueRange) {
+                detectTapGestures { offset ->
+                    val ratio = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    onValueChange(valueRange.start + ratio * span)
+                }
+            }
+            .pointerInput(valueRange) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val ratio = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    onValueChange(valueRange.start + ratio * span)
+                }
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        val totalPx = with(density) { maxWidth.toPx() }
+        val thumbSizePx = with(density) { 14.dp.toPx() }
+        val thumbOffsetX = ((totalPx - thumbSizePx) * fraction).roundToInt()
+
+        // 4 dp Windows 11 slider track
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(palette.textSecondary.copy(alpha = 0.28f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .height(4.dp)
+                    .background(palette.accent)
+            )
+        }
+
+        // 14 dp outer ring + 6 dp inner accent dot
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(thumbOffsetX, 0) }
+                .size(14.dp)
+                .background(palette.windowBg, CircleShape)
+                .border(1.dp, palette.borderFocused, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .background(palette.accent, CircleShape)
+            )
+        }
+    }
+}
+
+@Composable
+fun SlimSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    modifier: Modifier = Modifier
+) = Win11Slider(value, onValueChange, valueRange, modifier)
 
 @Composable
 fun StatusPill(
@@ -178,67 +376,5 @@ fun AeroOutlinedButton(
                 fontWeight = FontWeight.Medium
             )
         }
-    }
-}
-
-@Composable
-fun SlimSlider(
-    value: Float,
-    onValueChange: (Float) -> Unit,
-    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
-    modifier: Modifier = Modifier
-) {
-    val palette = LocalAeroPalette.current
-    val density = LocalDensity.current
-    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
-    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
-
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(22.dp)
-            .pointerInput(valueRange) {
-                detectTapGestures { offset ->
-                    val ratio = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                    onValueChange(valueRange.start + ratio * span)
-                }
-            }
-            .pointerInput(valueRange) {
-                detectHorizontalDragGestures { change, _ ->
-                    change.consume()
-                    val ratio = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                    onValueChange(valueRange.start + ratio * span)
-                }
-            },
-        contentAlignment = Alignment.CenterStart
-    ) {
-        val totalPx = with(density) { maxWidth.toPx() }
-        val thumbSizePx = with(density) { 12.dp.toPx() }
-        val thumbOffsetX = ((totalPx - thumbSizePx) * fraction).roundToInt()
-
-        // 4 dp track
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(4.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(palette.border)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction)
-                    .height(4.dp)
-                    .background(palette.accent)
-            )
-        }
-
-        // Small 12 dp circular thumb
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(thumbOffsetX, 0) }
-                .size(12.dp)
-                .background(palette.accent, CircleShape)
-                .border(1.5.dp, Color.White, CircleShape)
-        )
     }
 }

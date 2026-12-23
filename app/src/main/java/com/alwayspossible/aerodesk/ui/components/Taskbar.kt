@@ -23,10 +23,13 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.foundation.border
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,6 +51,8 @@ import androidx.compose.ui.unit.sp
 import com.alwayspossible.aerodesk.hostbridge.TelemetrySnapshot
 import com.alwayspossible.aerodesk.state.ClockFormat
 import com.alwayspossible.aerodesk.state.DesktopWindow
+import com.alwayspossible.aerodesk.state.NetworkStatus
+import com.alwayspossible.aerodesk.state.NetworkTransport
 import com.alwayspossible.aerodesk.state.PersonalizationState
 import com.alwayspossible.aerodesk.state.TaskbarAlignment
 import com.alwayspossible.aerodesk.state.TaskbarSearchMode
@@ -66,6 +71,7 @@ fun Taskbar(
     startMenuOpen: Boolean,
     taskViewOpen: Boolean,
     telemetry: TelemetrySnapshot?,
+    networkStatus: NetworkStatus,
     onToggleStartMenu: (Boolean) -> Unit,
     onToggleTaskView: () -> Unit,
     onClickTaskbarApp: (WindowKind) -> Unit,
@@ -117,6 +123,7 @@ fun Taskbar(
             .background(palette.taskbarBg)
     ) {
         HorizontalDivider(thickness = 1.dp, color = palette.taskbarBorder)
+        HorizontalDivider(thickness = 0.5.dp, color = palette.glassTopRim.copy(alpha = 0.45f))
 
         Row(
             modifier = Modifier
@@ -330,10 +337,16 @@ fun Taskbar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    val (netIcon, netTint) = when (networkStatus.transport) {
+                        NetworkTransport.WIFI -> Icons.Rounded.Wifi to palette.textPrimary
+                        NetworkTransport.CELLULAR -> Icons.Rounded.SignalCellularAlt to palette.textPrimary
+                        NetworkTransport.ETHERNET -> Icons.Rounded.Lan to palette.textPrimary
+                        NetworkTransport.OFFLINE -> Icons.Rounded.WifiOff to palette.amber
+                    }
                     Icon(
-                        imageVector = Icons.Rounded.Wifi,
-                        contentDescription = "Network",
-                        tint = palette.textPrimary,
+                        imageVector = netIcon,
+                        contentDescription = networkStatus.label,
+                        tint = netTint,
                         modifier = Modifier.size(14.dp)
                     )
                     Icon(

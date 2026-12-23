@@ -196,9 +196,10 @@ fun DesktopSurface(
             FlowColumn(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                maxItemsInEachColumn = 6
             ) {
                 shortcuts.forEach { item ->
                     DesktopIconCell(

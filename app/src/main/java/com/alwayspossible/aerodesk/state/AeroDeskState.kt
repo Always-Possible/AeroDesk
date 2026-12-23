@@ -202,6 +202,7 @@ data class AeroDeskUiState(
     val androidLaunchNotice: String? = null,
     val forceUnrootedTestMode: Boolean = false,
     val telemetry: TelemetrySnapshot? = null,
+    val networkStatus: NetworkStatus = NetworkStatus(),
     val isLowMemoryWarning: Boolean = false,
     val ramHistory: List<Float> = emptyList(),
     val notifications: List<AeroNotification> = emptyList(),
@@ -334,11 +335,15 @@ class AeroDeskController(
     val uiState: StateFlow<AeroDeskUiState> = _uiState.asStateFlow()
 
     private var telemetryJob: Job? = null
+    private val networkObserver = NetworkStatusObserver(appContext) { status ->
+        _uiState.update { it.copy(networkStatus = status) }
+    }
     private var nextZIndex = 2
     private var viewportWidthDp: Float = 800f
     private var viewportHeightDp: Float = 400f
 
     fun initialize() {
+        networkObserver.start()
         val bootStartMs = System.currentTimeMillis()
         scope.launch {
             _uiState.update { it.copy(bootProgress = 0.25f) }
@@ -403,7 +408,12 @@ class AeroDeskController(
         }
     }
 
+    fun refreshNetworkStatus() {
+        networkObserver.emitCurrent()
+    }
+
     fun shutdown() {
+        networkObserver.stop()
         telemetryJob?.cancel()
         stopAllEmbeddedSessions()
         hostBridgeDaemon.stop()

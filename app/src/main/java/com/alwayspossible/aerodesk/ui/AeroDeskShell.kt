@@ -160,6 +160,7 @@ fun AeroDeskShell(controller: AeroDeskController) {
                         startMenuOpen = state.startMenuOpen,
                         taskViewOpen = state.taskViewOpen,
                         telemetry = state.telemetry,
+                        networkStatus = state.networkStatus,
                         onToggleStartMenu = { focusSearch -> controller.toggleStartMenu(focusSearch) },
                         onToggleTaskView = { controller.toggleTaskView() },
                         onClickTaskbarApp = { kind -> controller.focusOrToggleWindowFromTaskbar(kind) },
@@ -178,6 +179,9 @@ fun AeroDeskShell(controller: AeroDeskController) {
                         onSelectWindow = { id -> controller.focusWindow(id) },
                         onCloseWindow = { id -> controller.closeWindow(id) },
                         onCloseAll = { controller.closeAllWindows() },
+                        onQuickLaunch = { kind, expLoc ->
+                            controller.openWindow(kind = kind, explorerTarget = expLoc)
+                        },
                         onDismiss = { controller.dismissOverlays() }
                     )
                 }

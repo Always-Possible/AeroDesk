@@ -23,13 +23,11 @@ enum class AccentPreset(val label: String, val colorLong: Long) {
 }
 
 enum class WallpaperPreset(val label: String) {
-    BLUE_WAVE("Blue Wave"),
-    SLATE_DARK("Neutral Slate"),
-    MICA_BLUE("Mica Depth"),
-    AURORA_CYAN("Geometric Prism"),
-    SOLID_CHARCOAL("Solid Charcoal"),
-    SOLID_OBSIDIAN("Solid Obsidian"),
-    CUSTOM_IMAGE("Custom Photo")
+    MIDNIGHT_RIBBON("Midnight Ribbon"),
+    DEEP_GRAPHITE("Deep Graphite"),
+    AURORA_SLATE("Aurora Slate"),
+    MINIMAL_OBSIDIAN("Minimal Obsidian"),
+    CUSTOM_IMAGE("Pick Photo")
 }
 
 enum class WallpaperFit(val label: String) {
@@ -62,8 +60,8 @@ enum class StatusbarMode(val label: String) {
 }
 
 enum class DisplayOrientationMode(val label: String) {
-    AUTO("Auto"),
     LANDSCAPE("Landscape"),
+    AUTO("Auto"),
     PORTRAIT("Portrait")
 }
 
@@ -94,11 +92,11 @@ data class PersonalizationState(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val transparencyEffect: Boolean = true,
     val accentPreset: AccentPreset = AccentPreset.CYAN,
-    val wallpaperPreset: WallpaperPreset = WallpaperPreset.BLUE_WAVE,
+    val wallpaperPreset: WallpaperPreset = WallpaperPreset.MIDNIGHT_RIBBON,
     val wallpaperFit: WallpaperFit = WallpaperFit.FILL,
     val customWallpaperPath: String? = null,
     val taskbarAlignment: TaskbarAlignment = TaskbarAlignment.CENTER,
-    val taskbarSearchMode: TaskbarSearchMode = TaskbarSearchMode.ICON_ONLY,
+    val taskbarSearchMode: TaskbarSearchMode = TaskbarSearchMode.SEARCH_BOX,
     val showWidgets: Boolean = true,
     val startLayoutMode: StartLayoutMode = StartLayoutMode.DEFAULT,
     val startSearchFocus: Boolean = false,
@@ -107,10 +105,11 @@ data class PersonalizationState(
     val showDesktopIcons: Boolean = true,
     val singleTapOpen: Boolean = true,
     val touchMode: Boolean = true,
+    val mousePointerSpeed: Int = 7,
     val brightnessPreview: Float = 0.85f,
     val uiScale: Float = 0.75f,
     val statusbarMode: StatusbarMode = StatusbarMode.HIDDEN,
-    val displayOrientation: DisplayOrientationMode = DisplayOrientationMode.AUTO,
+    val displayOrientation: DisplayOrientationMode = DisplayOrientationMode.LANDSCAPE,
     val rotationLock: Boolean = false,
     val profileName: String = "Administrator",
     val avatarPath: String? = null,
@@ -138,10 +137,10 @@ class PersonalizationPrefs(context: Context) {
         }
         val wallpaper = enumOrDefault(
             prefs.getString(KEY_WALLPAPER, null),
-            WallpaperPreset.BLUE_WAVE
+            WallpaperPreset.MIDNIGHT_RIBBON
         ).let { preset ->
             if (preset == WallpaperPreset.CUSTOM_IMAGE && customPath == null) {
-                WallpaperPreset.BLUE_WAVE
+                WallpaperPreset.MIDNIGHT_RIBBON
             } else {
                 preset
             }
@@ -160,7 +159,7 @@ class PersonalizationPrefs(context: Context) {
             ),
             taskbarSearchMode = enumOrDefault(
                 prefs.getString(KEY_TASKBAR_SEARCH_MODE, null),
-                TaskbarSearchMode.ICON_ONLY
+                TaskbarSearchMode.SEARCH_BOX
             ),
             showWidgets = prefs.getBoolean(KEY_SHOW_WIDGETS, true),
             startLayoutMode = enumOrDefault(
@@ -176,6 +175,7 @@ class PersonalizationPrefs(context: Context) {
             showDesktopIcons = prefs.getBoolean(KEY_SHOW_ICONS, true),
             singleTapOpen = prefs.getBoolean(KEY_SINGLE_TAP, true),
             touchMode = prefs.getBoolean(KEY_TOUCH_MODE, true),
+            mousePointerSpeed = prefs.getInt(KEY_MOUSE_SPEED, 7).coerceIn(1, 10),
             brightnessPreview = prefs.getFloat(KEY_BRIGHTNESS, 0.85f).coerceIn(0.25f, 1.0f),
             uiScale = prefs.getFloat(KEY_UI_SCALE, 0.75f).let { raw ->
                 when {
@@ -191,7 +191,7 @@ class PersonalizationPrefs(context: Context) {
             ),
             displayOrientation = enumOrDefault(
                 prefs.getString(KEY_DISPLAY_ORIENTATION, null),
-                DisplayOrientationMode.AUTO
+                DisplayOrientationMode.LANDSCAPE
             ),
             rotationLock = prefs.getBoolean(KEY_ROTATION_LOCK, false),
             profileName = prefs.getString(KEY_PROFILE_NAME, "Administrator")
@@ -235,6 +235,7 @@ class PersonalizationPrefs(context: Context) {
             .putBoolean(KEY_SHOW_ICONS, state.showDesktopIcons)
             .putBoolean(KEY_SINGLE_TAP, state.singleTapOpen)
             .putBoolean(KEY_TOUCH_MODE, state.touchMode)
+            .putInt(KEY_MOUSE_SPEED, state.mousePointerSpeed)
             .putFloat(KEY_BRIGHTNESS, state.brightnessPreview)
             .putFloat(KEY_UI_SCALE, state.uiScale)
             .putString(KEY_STATUSBAR_MODE, state.statusbarMode.name)
@@ -298,6 +299,7 @@ class PersonalizationPrefs(context: Context) {
         private const val KEY_SHOW_ICONS = "show_desktop_icons"
         private const val KEY_SINGLE_TAP = "single_tap_open"
         private const val KEY_TOUCH_MODE = "touch_mode"
+        private const val KEY_MOUSE_SPEED = "mouse_pointer_speed"
         private const val KEY_BRIGHTNESS = "brightness_preview"
         private const val KEY_UI_SCALE = "ui_scale"
         private const val KEY_STATUSBAR_MODE = "statusbar_mode"

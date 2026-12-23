@@ -7,10 +7,12 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,10 +41,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PublicOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -69,7 +73,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.alwayspossible.aerodesk.state.AeroDeskController
+import com.alwayspossible.aerodesk.state.NetworkTransport
 import com.alwayspossible.aerodesk.state.WebAppShortcut
+import com.alwayspossible.aerodesk.ui.components.AeroButton
 import com.alwayspossible.aerodesk.ui.components.AeroOutlinedButton
 import com.alwayspossible.aerodesk.ui.theme.AeroSansFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
@@ -93,7 +99,9 @@ private data class BrowserTabState(
     val isLoading: Boolean = false,
     val progress: Int = 0,
     val canGoBack: Boolean = false,
-    val canGoForward: Boolean = false
+    val canGoForward: Boolean = false,
+    val errorReason: String? = null,
+    val failedUrl: String? = null
 )
 
 private data class QuickBookmark(
@@ -103,9 +111,9 @@ private data class QuickBookmark(
 
 private val DEFAULT_BOOKMARKS = listOf(
     QuickBookmark("DuckDuckGo", "https://duckduckgo.com"),
-    QuickBookmark("Wikipedia", "https://en.wikipedia.org"),
-    QuickBookmark("GitHub", "https://github.com/alwayspossible0-pixal/AeroDesk"),
-    QuickBookmark("MDN Docs", "https://developer.mozilla.org")
+    QuickBookmark("Google", "https://google.com"),
+    QuickBookmark("GitHub", "https://github.com"),
+    QuickBookmark("localhost:8443", "http://localhost:8443")
 )
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -176,7 +184,9 @@ fun AeroBrowserScreen(
     fun navigateActive(rawInput: String) {
         val target = normalizeUrlInput(rawInput)
         addressInput = target
-        updateTab(activeTab.id) { it.copy(url = target) }
+        updateTab(activeTab.id) {
+            it.copy(url = target, errorReason = null, failedUrl = null, isLoading = true)
+        }
         webViews[activeTab.id]?.loadUrl(target)
     }
 
@@ -371,7 +381,7 @@ fun AeroBrowserScreen(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(28.dp)
+                        .height(32.dp)
                         .clip(RoundedCornerShape(5.dp))
                         .background(palette.cardBg)
                         .border(1.dp, palette.border, RoundedCornerShape(5.dp))
@@ -613,7 +623,38 @@ fun AeroBrowserScreen(
                                         return !(reqUrl.startsWith("http://", true) || reqUrl.startsWith("https://", true))
                                     }
 
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?
+                                    ) {
+                                        if (request?.isForMainFrame != true) return
+                                        val netOffline = state.networkStatus.transport == NetworkTransport.OFFLINE
+                                        val code = error?.errorCode ?: 0
+                                        val desc = error?.description?.toString().orEmpty()
+                                        val reason = when {
+                                            netOffline -> "No internet connection (${state.networkStatus.label})"
+                                            code == ERROR_HOST_LOOKUP || desc.contains("ERR_NAME_NOT_RESOLVED", true) ->
+                                                "DNS failed (ERR_NAME_NOT_RESOLVED)"
+                                            code == ERROR_TIMEOUT || desc.contains("TIMED_OUT", true) ->
+                                                "Connection timed out"
+                                            code == ERROR_CONNECT ->
+                                                "Could not connect to host"
+                                            else -> desc.ifBlank { "Page failed to load (code $code)" }
+                                        }
+                                        val badUrl = request.url?.toString() ?: activeTab.url
+                                        updateTab(tabId) {
+                                            it.copy(
+                                                isLoading = false,
+                                                errorReason = reason,
+                                                failedUrl = badUrl,
+                                                url = badUrl
+                                            )
+                                        }
+                                    }
+
                                     override fun onPageFinished(view: WebView?, url: String?) {
+                                        if (url == "about:blank") return
                                         updateTab(tabId) {
                                             it.copy(
                                                 url = url ?: it.url,
@@ -659,6 +700,79 @@ fun AeroBrowserScreen(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
+            }
+
+            if (activeTab.errorReason != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(palette.windowBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = palette.cardBg,
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier
+                            .widthIn(min = 280.dp, max = 430.dp)
+                            .padding(16.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PublicOff,
+                                    contentDescription = null,
+                                    tint = palette.amber,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Page unavailable",
+                                        color = palette.textPrimary,
+                                        fontFamily = AeroSansFamily,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = activeTab.errorReason,
+                                        color = palette.amber,
+                                        fontFamily = AeroSansFamily,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "URL: ${activeTab.failedUrl ?: activeTab.url}\nNetwork: ${state.networkStatus.label}",
+                                color = palette.textSecondary,
+                                fontFamily = AeroSansFamily,
+                                fontSize = 11.sp
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AeroButton(
+                                    text = "Retry",
+                                    onClick = { navigateActive(activeTab.failedUrl ?: activeTab.url) }
+                                )
+                                DEFAULT_BOOKMARKS.forEach { bm ->
+                                    AeroOutlinedButton(
+                                        text = bm.title,
+                                        onClick = { navigateActive(bm.url) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

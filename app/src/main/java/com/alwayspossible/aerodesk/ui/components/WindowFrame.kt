@@ -107,7 +107,7 @@ fun WindowFrame(
         color = palette.windowBg,
         border = BorderStroke(
             width = 1.dp,
-            color = if (isFocused) palette.borderFocused else palette.border
+            color = if (isFocused) palette.borderFocused else palette.glassTopRim
         ),
         shadowElevation = if (window.maximized) 0.dp else if (isFocused) 18.dp else 8.dp
     ) {

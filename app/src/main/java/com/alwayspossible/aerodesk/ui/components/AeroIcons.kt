@@ -8,11 +8,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.Computer
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Language
@@ -27,7 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -58,28 +57,28 @@ fun AeroStartEmblem(
         val gap = this.size.width * 0.08f
         val paneW = (this.size.width - gap) / 2f
         val paneH = (this.size.height - gap) / 2f
-        val r = CornerRadius(this.size.width * 0.08f, this.size.height * 0.08f)
+        val r = CornerRadius(this.size.width * 0.09f, this.size.height * 0.09f)
 
         drawRoundRect(
-            color = accent.copy(alpha = 0.96f),
+            brush = Brush.linearGradient(listOf(Color(0xFF60A5FA), Color(0xFF3B82F6))),
             topLeft = Offset(0f, 0f),
             size = Size(paneW, paneH),
             cornerRadius = r
         )
         drawRoundRect(
-            color = accent.copy(alpha = 0.80f),
+            brush = Brush.linearGradient(listOf(Color(0xFF38BDF8), accent)),
             topLeft = Offset(paneW + gap, 0f),
             size = Size(paneW, paneH),
             cornerRadius = r
         )
         drawRoundRect(
-            color = accent.copy(alpha = 0.72f),
+            brush = Brush.linearGradient(listOf(Color(0xFF2563EB), Color(0xFF1D4ED8))),
             topLeft = Offset(0f, paneH + gap),
             size = Size(paneW, paneH),
             cornerRadius = r
         )
         drawRoundRect(
-            color = accent.copy(alpha = 0.90f),
+            brush = Brush.linearGradient(listOf(Color(0xFF0EA5E9), Color(0xFF0284C7))),
             topLeft = Offset(paneW + gap, paneH + gap),
             size = Size(paneW, paneH),
             cornerRadius = r
@@ -95,154 +94,229 @@ fun AeroGlyphIcon(
 ) {
     when (glyph) {
         DesktopGlyph.START_EMBLEM -> AeroStartEmblem(accent = accent, size = size)
+
+        DesktopGlyph.THIS_PC -> {
+            // Original Fluent-inspired 3D-layered Monitor & Chassis emblem
+            Canvas(modifier = Modifier.size(size)) {
+                val w = this.size.width
+                val h = this.size.height
+                // Screen bezel
+                drawRoundRect(
+                    color = Color(0xFF1E293B),
+                    topLeft = Offset(w * 0.08f, h * 0.12f),
+                    size = Size(w * 0.84f, h * 0.58f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f)
+                )
+                // Bright cyan/indigo display fill
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        listOf(Color(0xFF38BDF8), Color(0xFF2563EB), Color(0xFF1E40AF))
+                    ),
+                    topLeft = Offset(w * 0.13f, h * 0.17f),
+                    size = Size(w * 0.74f, h * 0.48f),
+                    cornerRadius = CornerRadius(w * 0.05f, w * 0.05f)
+                )
+                // Stand neck
+                drawRoundRect(
+                    color = Color(0xFF94A3B8),
+                    topLeft = Offset(w * 0.42f, h * 0.70f),
+                    size = Size(w * 0.16f, h * 0.11f),
+                    cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
+                )
+                // Stand base
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(listOf(Color(0xFF64748B), Color(0xFFCBD5E1), Color(0xFF64748B))),
+                    topLeft = Offset(w * 0.26f, h * 0.80f),
+                    size = Size(w * 0.48f, h * 0.08f),
+                    cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)
+                )
+            }
+        }
+
         DesktopGlyph.FILE_EXPLORER, DesktopGlyph.FOLDER -> {
             Canvas(modifier = Modifier.size(size)) {
                 val w = this.size.width
                 val h = this.size.height
-                // Back folder tab
                 drawRoundRect(
-                    color = Color(0xFFD97706),
-                    topLeft = Offset(w * 0.08f, h * 0.16f),
-                    size = Size(w * 0.42f, h * 0.20f),
-                    cornerRadius = CornerRadius(w * 0.07f, w * 0.07f)
+                    brush = Brush.verticalGradient(listOf(Color(0xFFF59E0B), Color(0xFFD97706))),
+                    topLeft = Offset(w * 0.08f, h * 0.15f),
+                    size = Size(w * 0.44f, h * 0.22f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f)
                 )
-                // Main golden folder body
                 drawRoundRect(
-                    color = Color(0xFFFBBF24),
-                    topLeft = Offset(w * 0.08f, h * 0.26f),
-                    size = Size(w * 0.84f, h * 0.58f),
-                    cornerRadius = CornerRadius(w * 0.09f, w * 0.09f)
+                    brush = Brush.linearGradient(listOf(Color(0xFFFDE047), Color(0xFFF59E0B))),
+                    topLeft = Offset(w * 0.08f, h * 0.25f),
+                    size = Size(w * 0.84f, h * 0.59f),
+                    cornerRadius = CornerRadius(w * 0.10f, w * 0.10f)
                 )
                 if (glyph == DesktopGlyph.FILE_EXPLORER) {
-                    // Subtle Explorer blue binder clip at bottom
                     drawRoundRect(
-                        color = Color(0xFF2563EB),
+                        brush = Brush.verticalGradient(listOf(Color(0xFF3B82F6), Color(0xFF1D4ED8))),
                         topLeft = Offset(w * 0.34f, h * 0.54f),
-                        size = Size(w * 0.32f, h * 0.30f),
+                        size = Size(w * 0.32f, h * 0.31f),
                         cornerRadius = CornerRadius(w * 0.06f, w * 0.06f)
                     )
                 }
             }
         }
-        DesktopGlyph.THIS_PC -> {
-            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Computer,
-                    contentDescription = null,
-                    tint = Color(0xFF60A5FA),
-                    modifier = Modifier.fillMaxSize(0.92f)
-                )
-            }
-        }
+
         DesktopGlyph.RECYCLE_BIN -> {
-            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Delete,
-                    contentDescription = null,
-                    tint = Color(0xFF94A3B8),
-                    modifier = Modifier.fillMaxSize(0.88f)
-                )
-            }
+            FluentRoundedBadge(
+                size = size,
+                colors = listOf(Color(0xFF475569), Color(0xFF1E293B)),
+                icon = Icons.Rounded.DeleteOutline,
+                iconTint = Color(0xFFE2E8F0)
+            )
         }
+
         DesktopGlyph.TERMINAL -> {
-            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Terminal,
-                    contentDescription = null,
-                    tint = Color(0xFF34D399),
-                    modifier = Modifier.fillMaxSize(0.90f)
-                )
-            }
+            FluentRoundedBadge(
+                size = size,
+                colors = listOf(Color(0xFF1E293B), Color(0xFF0F172A)),
+                borderColor = Color(0xFF34D399),
+                icon = Icons.Rounded.Terminal,
+                iconTint = Color(0xFF34D399)
+            )
         }
+
         DesktopGlyph.TASK_MANAGER -> {
-            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Insights,
-                    contentDescription = null,
-                    tint = Color(0xFF38BDF8),
-                    modifier = Modifier.fillMaxSize(0.90f)
-                )
-            }
+            FluentRoundedBadge(
+                size = size,
+                colors = listOf(Color(0xFF0EA5E9), Color(0xFF0369A1)),
+                icon = Icons.Rounded.Insights,
+                iconTint = Color.White
+            )
         }
+
         DesktopGlyph.SETTINGS -> {
-            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = null,
-                    tint = Color(0xFFCBD5E1),
-                    modifier = Modifier.fillMaxSize(0.90f)
-                )
-            }
+            FluentRoundedBadge(
+                size = size,
+                colors = listOf(Color(0xFF64748B), Color(0xFF334155)),
+                icon = Icons.Rounded.Settings,
+                iconTint = Color.White
+            )
         }
+
         DesktopGlyph.APPS_RUNTIMES -> {
-            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Apps,
-                    contentDescription = null,
-                    tint = Color(0xFFA78BFA),
-                    modifier = Modifier.fillMaxSize(0.90f)
-                )
-            }
+            FluentRoundedBadge(
+                size = size,
+                colors = listOf(Color(0xFF8B5CF6), Color(0xFF5B21B6)),
+                icon = Icons.Rounded.Apps,
+                iconTint = Color.White
+            )
         }
+
         DesktopGlyph.ABOUT -> {
-            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Info,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.fillMaxSize(0.90f)
-                )
-            }
+            FluentRoundedBadge(
+                size = size,
+                colors = listOf(accent, Color(0xFF1D4ED8)),
+                icon = Icons.Rounded.Info,
+                iconTint = Color.White
+            )
         }
+
         DesktopGlyph.DOCUMENT -> {
-            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Description,
-                    contentDescription = null,
-                    tint = Color(0xFF93C5FD),
-                    modifier = Modifier.fillMaxSize(0.88f)
+            Canvas(modifier = Modifier.size(size)) {
+                val w = this.size.width
+                val h = this.size.height
+                drawRoundRect(
+                    brush = Brush.verticalGradient(listOf(Color(0xFFF8FAFC), Color(0xFFCBD5E1))),
+                    topLeft = Offset(w * 0.16f, h * 0.10f),
+                    size = Size(w * 0.68f, h * 0.80f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f)
                 )
+                for (i in 0..2) {
+                    val y = h * (0.34f + i * 0.16f)
+                    drawRoundRect(
+                        color = Color(0xFF3B82F6),
+                        topLeft = Offset(w * 0.28f, y),
+                        size = Size(w * if (i == 2) 0.30f else 0.44f, h * 0.07f),
+                        cornerRadius = CornerRadius(2f, 2f)
+                    )
+                }
             }
         }
+
         DesktopGlyph.BROWSER -> {
-            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Public,
-                    contentDescription = null,
-                    tint = Color(0xFF38BDF8),
-                    modifier = Modifier.fillMaxSize(0.90f)
-                )
-            }
+            FluentRoundedBadge(
+                size = size,
+                colors = listOf(Color(0xFF38BDF8), Color(0xFF2563EB)),
+                icon = Icons.Rounded.Public,
+                iconTint = Color.White
+            )
         }
+
         DesktopGlyph.NOTEPAD -> {
-            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.EditNote,
-                    contentDescription = null,
-                    tint = Color(0xFF60A5FA),
-                    modifier = Modifier.fillMaxSize(0.92f)
-                )
-            }
+            FluentRoundedBadge(
+                size = size,
+                colors = listOf(Color(0xFF60A5FA), Color(0xFF1D4ED8)),
+                icon = Icons.Rounded.EditNote,
+                iconTint = Color.White
+            )
         }
+
         DesktopGlyph.MUSIC -> {
-            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = Color(0xFFF472B6),
-                    modifier = Modifier.fillMaxSize(0.88f)
-                )
-            }
+            FluentRoundedBadge(
+                size = size,
+                colors = listOf(Color(0xFFF43F5E), Color(0xFF9333EA)),
+                icon = Icons.Rounded.MusicNote,
+                iconTint = Color.White
+            )
         }
+
         DesktopGlyph.WEB_APP -> {
-            Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Language,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.fillMaxSize(0.88f)
+            FluentRoundedBadge(
+                size = size,
+                colors = listOf(accent, Color(0xFF0F766E)),
+                icon = Icons.Rounded.Language,
+                iconTint = Color.White
+            )
+        }
+    }
+}
+
+@Composable
+private fun FluentRoundedBadge(
+    size: Dp,
+    colors: List<Color>,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconTint: Color,
+    borderColor: Color? = null
+) {
+    Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val pad = this.size.width * 0.06f
+            val r = CornerRadius(this.size.width * 0.24f, this.size.height * 0.24f)
+            drawRoundRect(
+                brush = Brush.linearGradient(colors),
+                topLeft = Offset(pad, pad),
+                size = Size(this.size.width - pad * 2, this.size.height - pad * 2),
+                cornerRadius = r
+            )
+            if (borderColor != null) {
+                drawRoundRect(
+                    color = borderColor.copy(alpha = 0.7f),
+                    topLeft = Offset(pad, pad),
+                    size = Size(this.size.width - pad * 2, this.size.height - pad * 2),
+                    cornerRadius = r,
+                    style = Stroke(width = 1.5f)
+                )
+            } else {
+                // Subtle top specular highlight
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.14f),
+                    topLeft = Offset(pad, pad),
+                    size = Size(this.size.width - pad * 2, this.size.height - pad * 2),
+                    cornerRadius = r,
+                    style = Stroke(width = 1.2f)
                 )
             }
         }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.fillMaxSize(0.56f)
+        )
     }
 }

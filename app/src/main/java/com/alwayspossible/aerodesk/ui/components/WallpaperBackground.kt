@@ -59,128 +59,135 @@ fun WallpaperBackground(
             )
         } else {
             when (personalization.wallpaperPreset) {
-                WallpaperPreset.BLUE_WAVE -> {
-                    val baseBrush = if (isDark) {
-                        Brush.radialGradient(
-                            colors = listOf(Color(0xFF0F2547), Color(0xFF071124), Color(0xFF030712)),
-                            radius = 1600f
+                WallpaperPreset.MIDNIGHT_RIBBON -> {
+                    val base = if (isDark) {
+                        Brush.linearGradient(
+                            colors = listOf(
+                                Color(0xFF040814),
+                                Color(0xFF0A162D),
+                                Color(0xFF050B18)
+                            )
                         )
                     } else {
-                        Brush.radialGradient(
-                            colors = listOf(Color(0xFFD6E9FF), Color(0xFFBDD8FA), Color(0xFF9BC2F4)),
-                            radius = 1600f
+                        Brush.linearGradient(
+                            colors = listOf(
+                                Color(0xFFDCEBFA),
+                                Color(0xFFC3DDF8),
+                                Color(0xFFEAF3FC)
+                            )
                         )
                     }
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(baseBrush)
+                            .background(base)
                     ) {
                         val w = size.width
                         val h = size.height
+                        val cx = w * 0.50f
+                        val cy = h * 0.52f
+                        val span = size.maxDimension * 0.48f
 
-                        // Original procedural folded blue-wave petals
-                        val waveOuter = Path().apply {
-                            moveTo(w * 0.16f, h * 0.72f)
-                            cubicTo(w * 0.24f, h * 0.18f, w * 0.62f, h * 0.10f, w * 0.84f, h * 0.42f)
-                            cubicTo(w * 0.94f, h * 0.68f, w * 0.68f, h * 0.96f, w * 0.34f, h * 0.86f)
-                            close()
-                        }
-                        drawPath(
-                            path = waveOuter,
-                            brush = Brush.linearGradient(
-                                colors = if (isDark) {
-                                    listOf(Color(0xCC1D4ED8), Color(0x990284C7), Color(0x771E3A8A))
-                                } else {
-                                    listOf(Color(0xCC2563EB), Color(0x9938BDF8), Color(0x7760A5FA))
-                                },
-                                start = Offset(w * 0.2f, h * 0.15f),
-                                end = Offset(w * 0.85f, h * 0.85f)
-                            )
-                        )
-
-                        val waveFold = Path().apply {
-                            moveTo(w * 0.28f, h * 0.68f)
-                            cubicTo(w * 0.36f, h * 0.26f, w * 0.68f, h * 0.26f, w * 0.74f, h * 0.56f)
-                            cubicTo(w * 0.76f, h * 0.80f, w * 0.48f, h * 0.88f, w * 0.28f, h * 0.68f)
-                            close()
-                        }
-                        drawPath(
-                            path = waveFold,
-                            brush = Brush.linearGradient(
-                                colors = if (isDark) {
-                                    listOf(Color(0xD938BDF8), Color(0xBB1D4ED8), Color(0x880F172A))
-                                } else {
-                                    listOf(Color(0xCC7DD3FC), Color(0xBB3B82F6), Color(0x991D4ED8))
-                                },
-                                start = Offset(w * 0.32f, h * 0.24f),
-                                end = Offset(w * 0.74f, h * 0.82f)
-                            )
-                        )
-
-                        val waveInner = Path().apply {
-                            moveTo(w * 0.40f, h * 0.54f)
-                            cubicTo(w * 0.46f, h * 0.36f, w * 0.62f, h * 0.38f, w * 0.63f, h * 0.58f)
-                            cubicTo(w * 0.62f, h * 0.72f, w * 0.45f, h * 0.72f, w * 0.40f, h * 0.54f)
-                            close()
-                        }
-                        drawPath(
-                            path = waveInner,
+                        // Ambient deep indigo/cyan depth halo
+                        drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    Color(0xCC60A5FA),
-                                    Color(0x881E40AF),
+                                    Color(0x662563EB),
+                                    Color(0x280EA5E9),
                                     Color.Transparent
                                 ),
-                                center = Offset(w * 0.52f, h * 0.54f),
-                                radius = size.minDimension * 0.32f
+                                center = Offset(cx, cy),
+                                radius = span * 1.15f
+                            ),
+                            radius = span * 1.15f,
+                            center = Offset(cx, cy)
+                        )
+
+                        // Layer 1: Wide diagonal royal-indigo glass ribbon
+                        val ribbonOne = Path().apply {
+                            moveTo(-w * 0.08f, h * 0.92f)
+                            cubicTo(w * 0.18f, h * 0.42f, w * 0.46f, h * 0.10f, w * 0.92f, h * 0.04f)
+                            lineTo(w * 1.08f, h * 0.46f)
+                            cubicTo(w * 0.72f, h * 0.56f, w * 0.48f, h * 0.86f, w * 0.24f, h * 1.08f)
+                            close()
+                        }
+                        drawPath(
+                            path = ribbonOne,
+                            brush = Brush.linearGradient(
+                                colors = if (isDark) {
+                                    listOf(
+                                        Color(0x220F172A),
+                                        Color(0x881D4ED8),
+                                        Color(0x990284C7),
+                                        Color(0x331E1B4B)
+                                    )
+                                } else {
+                                    listOf(
+                                        Color(0x553B82F6),
+                                        Color(0x882563EB),
+                                        Color(0x770EA5E9),
+                                        Color(0x446366F1)
+                                    )
+                                },
+                                start = Offset(w * 0.10f, h * 0.90f),
+                                end = Offset(w * 0.95f, h * 0.12f)
+                            )
+                        )
+
+                        // Layer 2: Intersecting diagonal cyan-sapphire fold
+                        val ribbonTwo = Path().apply {
+                            moveTo(w * 0.06f, h * 1.08f)
+                            cubicTo(w * 0.26f, h * 0.62f, w * 0.58f, h * 0.30f, w * 1.06f, h * 0.22f)
+                            lineTo(w * 1.08f, h * 0.70f)
+                            cubicTo(w * 0.74f, h * 0.74f, w * 0.52f, h * 0.92f, w * 0.36f, h * 1.08f)
+                            close()
+                        }
+                        drawPath(
+                            path = ribbonTwo,
+                            brush = Brush.linearGradient(
+                                colors = if (isDark) {
+                                    listOf(
+                                        Color(0x181E3A8A),
+                                        Color(0xAA0284C7),
+                                        Color(0x9938BDF8),
+                                        Color(0x220F172A)
+                                    )
+                                } else {
+                                    listOf(
+                                        Color(0x4460A5FA),
+                                        Color(0x990EA5E9),
+                                        Color(0x8838BDF8),
+                                        Color(0x332563EB)
+                                    )
+                                },
+                                start = Offset(w * 0.18f, h),
+                                end = Offset(w, h * 0.26f)
+                            )
+                        )
+
+                        // Layer 3: Subtle bright inner highlight wave crest
+                        val ribbonCrest = Path().apply {
+                            moveTo(w * 0.22f, h * 0.88f)
+                            cubicTo(w * 0.36f, h * 0.48f, w * 0.60f, h * 0.24f, w * 0.88f, h * 0.18f)
+                            cubicTo(w * 0.72f, h * 0.34f, w * 0.54f, h * 0.58f, w * 0.40f, h * 0.92f)
+                            close()
+                        }
+                        drawPath(
+                            path = ribbonCrest,
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0x887DD3FC),
+                                    Color(0x553B82F6),
+                                    Color.Transparent
+                                ),
+                                start = Offset(w * 0.35f, h * 0.65f),
+                                end = Offset(w * 0.84f, h * 0.20f)
                             )
                         )
                     }
                 }
-                WallpaperPreset.SLATE_DARK -> {
-                    val colors = if (isDark) {
-                        listOf(Color(0xFF0B1120), Color(0xFF111827), Color(0xFF090D16))
-                    } else {
-                        listOf(Color(0xFFDCE6F4), Color(0xFFEAF0F8), Color(0xFFCBD8EA))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Brush.linearGradient(colors))
-                    )
-                }
-                WallpaperPreset.MICA_BLUE -> {
-                    val bg = if (isDark) Color(0xFF09121E) else Color(0xFFD6E4F7)
-                    val glow1 = Color(personalization.accentPreset.colorLong).copy(alpha = if (isDark) 0.24f else 0.28f)
-                    val glow2 = Color(0xFF1D4ED8).copy(alpha = if (isDark) 0.18f else 0.15f)
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(bg)
-                    ) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(glow1, Color.Transparent),
-                                center = Offset(size.width * 0.28f, size.height * 0.35f),
-                                radius = size.maxDimension * 0.55f
-                            ),
-                            radius = size.maxDimension * 0.55f,
-                            center = Offset(size.width * 0.28f, size.height * 0.35f)
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(glow2, Color.Transparent),
-                                center = Offset(size.width * 0.78f, size.height * 0.68f),
-                                radius = size.maxDimension * 0.50f
-                            ),
-                            radius = size.maxDimension * 0.50f,
-                            center = Offset(size.width * 0.78f, size.height * 0.68f)
-                        )
-                    }
-                }
-                WallpaperPreset.AURORA_CYAN -> {
-                    val base = if (isDark) Color(0xFF080D18) else Color(0xFFD8E8F8)
+                WallpaperPreset.AURORA_SLATE -> {
+                    val base = if (isDark) Color(0xFF0A0F1A) else Color(0xFFD8E6F7)
                     val accent = Color(personalization.accentPreset.colorLong)
                     Canvas(
                         modifier = Modifier
@@ -189,52 +196,48 @@ fun WallpaperBackground(
                     ) {
                         val w = size.width
                         val h = size.height
-                        val ribbon1 = Path().apply {
-                            moveTo(0f, h * 0.68f)
-                            cubicTo(w * 0.28f, h * 0.24f, w * 0.64f, h * 0.85f, w, h * 0.30f)
-                            lineTo(w, h)
-                            lineTo(0f, h)
-                            close()
-                        }
-                        drawPath(
-                            path = ribbon1,
-                            brush = Brush.linearGradient(
-                                listOf(
-                                    accent.copy(alpha = if (isDark) 0.22f else 0.28f),
-                                    Color(0xFF0EA5E9).copy(alpha = 0.08f)
-                                )
-                            )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(accent.copy(alpha = if (isDark) 0.26f else 0.30f), Color.Transparent),
+                                center = Offset(w * 0.26f, h * 0.34f),
+                                radius = size.maxDimension * 0.52f
+                            ),
+                            radius = size.maxDimension * 0.52f,
+                            center = Offset(w * 0.26f, h * 0.34f)
                         )
-                        val ribbon2 = Path().apply {
-                            moveTo(w * 0.15f, h)
-                            cubicTo(w * 0.42f, h * 0.45f, w * 0.72f, h * 0.22f, w, h * 0.52f)
-                            lineTo(w, h)
-                            close()
-                        }
-                        drawPath(
-                            path = ribbon2,
-                            color = accent.copy(alpha = if (isDark) 0.12f else 0.16f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0xFF1E40AF).copy(alpha = if (isDark) 0.22f else 0.18f), Color.Transparent),
+                                center = Offset(w * 0.76f, h * 0.70f),
+                                radius = size.maxDimension * 0.48f
+                            ),
+                            radius = size.maxDimension * 0.48f,
+                            center = Offset(w * 0.76f, h * 0.70f)
                         )
                     }
                 }
-                WallpaperPreset.SOLID_CHARCOAL -> {
+                WallpaperPreset.DEEP_GRAPHITE -> {
+                    val colors = if (isDark) {
+                        listOf(Color(0xFF111319), Color(0xFF181B24), Color(0xFF0E1015))
+                    } else {
+                        listOf(Color(0xFFE2E8F0), Color(0xFFF1F5F9), Color(0xFFD6DEE8))
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(if (isDark) Color(0xFF18181B) else Color(0xFFE5E7EB))
+                            .background(Brush.linearGradient(colors))
                     )
                 }
-                WallpaperPreset.SOLID_OBSIDIAN, WallpaperPreset.CUSTOM_IMAGE -> {
+                WallpaperPreset.MINIMAL_OBSIDIAN, WallpaperPreset.CUSTOM_IMAGE -> {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(if (isDark) Color(0xFF000000) else Color(0xFFF1F5F9))
+                            .background(if (isDark) Color(0xFF050608) else Color(0xFFF1F5F9))
                     )
                 }
             }
         }
 
-        // Brightness preview overlay (1.0f = full brightness, 0.25f = dimmed)
         val dimAlpha = (1f - personalization.brightnessPreview).coerceIn(0f, 0.75f)
         if (dimAlpha > 0.01f) {
             Box(

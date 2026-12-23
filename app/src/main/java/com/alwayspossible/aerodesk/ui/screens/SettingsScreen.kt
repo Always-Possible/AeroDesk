@@ -27,12 +27,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeveloperMode
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -60,6 +67,7 @@ import com.alwayspossible.aerodesk.state.DesktopIconSize
 import com.alwayspossible.aerodesk.state.DisplayOrientationMode
 import com.alwayspossible.aerodesk.state.ExplorerLocation
 import com.alwayspossible.aerodesk.state.IconPackMode
+import com.alwayspossible.aerodesk.state.NetworkTransport
 import com.alwayspossible.aerodesk.state.SettingsCategory
 import com.alwayspossible.aerodesk.state.StartLayoutMode
 import com.alwayspossible.aerodesk.state.StatusbarMode
@@ -73,8 +81,10 @@ import com.alwayspossible.aerodesk.ui.components.AeroButton
 import com.alwayspossible.aerodesk.ui.components.AeroOutlinedButton
 import com.alwayspossible.aerodesk.ui.components.GlassCard
 import com.alwayspossible.aerodesk.ui.components.KeyValueRow
-import com.alwayspossible.aerodesk.ui.components.SlimSlider
 import com.alwayspossible.aerodesk.ui.components.StatusPill
+import com.alwayspossible.aerodesk.ui.components.Win11Card
+import com.alwayspossible.aerodesk.ui.components.Win11Slider
+import com.alwayspossible.aerodesk.ui.components.Win11Switch
 import com.alwayspossible.aerodesk.ui.theme.AeroMonoFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
 import com.alwayspossible.aerodesk.workspace.StorageFormatter
@@ -231,27 +241,95 @@ fun SettingsScreen(
             when (state.settingsCategory) {
                 SettingsCategory.SYSTEM -> SystemSettingsPane(state, controller)
                 SettingsCategory.BLUETOOTH_DEVICES -> {
+                    val p = state.personalization
                     GlassCard {
-                        Text("Input & Pointer Mode", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Mouse, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                            Text("Input & Pointer Mode", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
                         SettingSwitchRow(
-                            title = "Touch-Friendly Mode",
-                            subtitle = "Single-tap desktop shortcuts; turn off for desktop double-click",
-                            checked = state.personalization.singleTapOpen,
+                            title = "Touch-Friendly Click Behavior",
+                            subtitle = "Single-tap desktop shortcuts; turn off for classic double-click",
+                            checked = p.singleTapOpen,
                             onCheckedChange = { checked ->
                                 controller.updatePersonalization {
                                     it.copy(singleTapOpen = checked, touchMode = checked)
                                 }
                             }
                         )
-                        KeyValueRow("Secondary Click", "Mouse right-click or touch long-press on Desktop")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Mouse Pointer Speed", color = palette.textSecondary, fontSize = 12.sp)
+                            Text("${p.mousePointerSpeed}", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Win11Slider(
+                            value = p.mousePointerSpeed.toFloat(),
+                            onValueChange = { raw ->
+                                controller.updatePersonalization {
+                                    it.copy(mousePointerSpeed = raw.toInt().coerceIn(1, 10))
+                                }
+                            },
+                            valueRange = 1f..10f
+                        )
                     }
+                    Win11Card(
+                        title = "Secondary Click & Touch Gestures",
+                        subtitle = "Mouse right-click or touch long-press opens Desktop & Start context menus.",
+                        icon = Icons.Rounded.Keyboard
+                    )
+                    Win11Card(
+                        title = "Window Management Shortcuts",
+                        subtitle = "Drag window titlebar to move; drag bottom-right corner handle to resize; long-press Maximize for Snap Layouts.",
+                        icon = Icons.Rounded.Keyboard
+                    )
                 }
                 SettingsCategory.NETWORK_INTERNET -> {
+                    val net = state.networkStatus
+                    val (netIcon, netTint) = when (net.transport) {
+                        NetworkTransport.WIFI -> Icons.Rounded.Wifi to palette.accent
+                        NetworkTransport.CELLULAR -> Icons.Rounded.SignalCellularAlt to palette.green
+                        NetworkTransport.ETHERNET -> Icons.Rounded.Lan to palette.accent
+                        NetworkTransport.OFFLINE -> Icons.Rounded.WifiOff to palette.amber
+                    }
+                    Win11Card(
+                        title = net.label,
+                        subtitle = if (net.validated) "Internet validated · ${if (net.metered) "Metered" else "Unmetered"}" else "No validated internet route",
+                        icon = netIcon,
+                        iconTint = netTint,
+                        trailing = {
+                            AeroOutlinedButton(
+                                text = "Refresh",
+                                onClick = { controller.refreshNetworkStatus() }
+                            )
+                        }
+                    )
                     GlassCard {
-                        Text("Local IPC & Connectivity", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Dns, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                            Text("Active IP & DNS Configuration", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        KeyValueRow(
+                            "Interface IP(s)",
+                            if (net.interfaceAddresses.isEmpty()) "None assigned" else net.interfaceAddresses.joinToString(", "),
+                            monospaceValue = true
+                        )
+                        KeyValueRow(
+                            "DNS Servers",
+                            if (net.dnsServers.isEmpty()) "System default" else net.dnsServers.joinToString(", "),
+                            monospaceValue = true
+                        )
                         KeyValueRow("Host Bridge Socket", if (state.hostBridgeRunning) "Active (Unix Domain Socket)" else "Stopped")
-                        KeyValueRow("TCP Loopback / LAN", "Disabled by security policy (no 0.0.0.0 binds)")
-                        KeyValueRow("Remote Windows (RDP)", "Deferred to v2")
+                        KeyValueRow("Local Dev Loopback", "Cleartext permitted only for localhost / 127.0.0.1")
+                        KeyValueRow("TCP 0.0.0.0 Binds", "Disabled by security policy")
                     }
                 }
                 SettingsCategory.PERSONALIZATION -> {
@@ -772,7 +850,13 @@ fun SettingsScreen(
                 }
                 SettingsCategory.DEVELOPER -> {
                     GlassCard {
-                        Text("Developer Testing", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.DeveloperMode, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                            Text("Developer Diagnostics", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
                         SettingSwitchRow(
                             title = "Force Unrooted Test Mode",
                             subtitle = "Simulates unrooted SHIZUKU/STANDARD + WINE_PROOT fallback safely",
@@ -789,14 +873,24 @@ fun SettingsScreen(
                                 onClick = { controller.runHostBridgeRpcTest("telemetry.get", JSONObject()) }
                             )
                         }
-                        if (state.hostBridgeLog.isNotEmpty()) {
-                            Text(
-                                text = state.hostBridgeLog.takeLast(5).joinToString("\n"),
-                                color = palette.accent,
-                                fontSize = 10.sp,
-                                fontFamily = AeroMonoFamily
-                            )
-                        }
+                    }
+
+                    GlassCard {
+                        Text("VirtualDisplay & Codec Fallback Telemetry", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        KeyValueRow("Active Embedded Sessions", "${state.embeddedSessions.size} (Cap: ${if (state.personalization.maxEmbeddedWindows == 0) "Unlimited" else state.personalization.maxEmbeddedWindows})")
+                        KeyValueRow("Encoder Hierarchy", "HW H.264 -> SW H.264 -> ImageReader JPEG (0x03)")
+                        KeyValueRow("Focus Throttling", "Focused ${state.personalization.embeddedTargetFps} fps · Background 5 fps · Minimized Paused")
+                        KeyValueRow("Memory Guard", if (state.isLowMemoryWarning) "LOW RAM (< 1 GiB)" else "Nominal")
+                    }
+
+                    GlassCard {
+                        Text("Host Bridge Event Log", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (state.hostBridgeLog.isEmpty()) "No RPC events recorded yet." else state.hostBridgeLog.takeLast(8).joinToString("\n"),
+                            color = if (state.hostBridgeLog.isEmpty()) palette.textSecondary else palette.accent,
+                            fontSize = 10.sp,
+                            fontFamily = AeroMonoFamily
+                        )
                     }
                 }
             }
@@ -872,7 +966,7 @@ private fun SystemSettingsPane(
             color = palette.textSecondary,
             fontSize = 12.sp
         )
-        SlimSlider(
+        Win11Slider(
             value = pState.brightnessPreview,
             onValueChange = { valNext ->
                 controller.updatePersonalization { it.copy(brightnessPreview = valNext) }
@@ -940,7 +1034,7 @@ private fun SettingSwitchRow(
             Text(title, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, color = palette.textSecondary, fontSize = 11.sp)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        Win11Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }
 

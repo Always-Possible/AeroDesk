@@ -202,14 +202,14 @@ fun StartMenuOverlay(
             .padding(horizontal = 12.dp, vertical = 52.dp),
         shape = RoundedCornerShape(10.dp),
         color = palette.flyoutBg,
-        border = BorderStroke(1.dp, palette.border),
+        border = BorderStroke(1.dp, palette.glassTopRim),
         shadowElevation = 24.dp
     ) {
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Search Box + Filter Dropdown
             Row(
@@ -992,6 +992,26 @@ fun QuickSettingsFlyout(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Quick Settings",
+                    color = palette.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                StatusPill(
+                    text = state.networkStatus.label,
+                    color = if (state.networkStatus.transport == com.alwayspossible.aerodesk.state.NetworkTransport.OFFLINE) {
+                        palette.amber
+                    } else {
+                        palette.accent
+                    }
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 QuickTile(
@@ -1256,13 +1276,14 @@ fun TaskViewOverlay(
     onSelectWindow: (String) -> Unit,
     onCloseWindow: (String) -> Unit,
     onCloseAll: () -> Unit,
+    onQuickLaunch: (WindowKind, ExplorerLocation?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalAeroPalette.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.65f))
+            .background(Color.Black.copy(alpha = 0.62f))
             .clickable(onClick = onDismiss)
             .padding(20.dp)
     ) {
@@ -1270,41 +1291,51 @@ fun TaskViewOverlay(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = palette.accent,
-                        modifier = Modifier.clickable(onClick = onDismiss)
-                    ) {
-                        Text(
-                            text = "Desktop 1",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
-                    Text(
-                        text = "${state.windows.size} open window(s)",
-                        color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 12.sp
-                    )
-                }
-                if (state.windows.isNotEmpty()) {
-                    TextButton(onClick = onCloseAll) {
-                        Text("Close all", color = Color.White, fontSize = 12.sp)
-                    }
-                }
-            }
-
             if (state.windows.isEmpty()) {
-                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text("No open windows", color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.flyoutBg,
+                        border = BorderStroke(1.dp, palette.glassTopRim),
+                        modifier = Modifier.clickable(enabled = false) {}
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "No open windows on Desktop 1",
+                                color = palette.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Launch a desktop workspace app to begin multitasking:",
+                                color = palette.textSecondary,
+                                fontSize = 11.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AeroButton(
+                                    text = "File Explorer",
+                                    onClick = { onQuickLaunch(WindowKind.EXPLORER, ExplorerLocation.THIS_PC) }
+                                )
+                                AeroOutlinedButton(
+                                    text = "AeroBrowser",
+                                    onClick = { onQuickLaunch(WindowKind.BROWSER, null) }
+                                )
+                                AeroOutlinedButton(
+                                    text = "Terminal",
+                                    onClick = { onQuickLaunch(WindowKind.TERMINAL, null) }
+                                )
+                            }
+                        }
+                    }
                 }
             } else {
                 LazyVerticalGrid(
@@ -1378,7 +1409,37 @@ fun TaskViewOverlay(
                 }
             }
 
-            Spacer(modifier = Modifier.height(44.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 44.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = palette.accent,
+                        modifier = Modifier.clickable(onClick = onDismiss)
+                    ) {
+                        Text(
+                            text = "Desktop 1",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                    Text(
+                        text = "${state.windows.size} open window(s)",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 12.sp
+                    )
+                }
+                if (state.windows.isNotEmpty()) {
+                    AeroOutlinedButton(text = "Close all", onClick = onCloseAll)
+                }
+            }
         }
     }
 }
