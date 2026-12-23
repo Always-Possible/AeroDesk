@@ -265,4 +265,4 @@ git checkout milestone-1
 
 echo "Release tag v${TARGET_NAME} pushed. Tracking CI build..."
 "$SCRIPT_DIR/ci_watch.sh" --branch "v${TARGET_NAME}" --wait || true
-echo "Release URL: https://github.com/alwayspossible0-pixal/AeroDesk/releases/tag/v${TARGET_NAME}"
+echo "Release URL: https://github.com/Always-Possible/AeroDesk/releases/tag/v${TARGET_NAME}"
