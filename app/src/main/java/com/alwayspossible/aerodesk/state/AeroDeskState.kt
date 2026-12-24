@@ -15,6 +15,7 @@ import com.alwayspossible.aerodesk.backend.BackendPrepareResult
 import com.alwayspossible.aerodesk.backend.LinuxDevBackend
 import com.alwayspossible.aerodesk.backend.RuntimeBackend
 import com.alwayspossible.aerodesk.backend.WineBackend
+import com.alwayspossible.aerodesk.backend.WineDisplayEndpoint
 import com.alwayspossible.aerodesk.core.profiler.CapabilityProfiler
 import com.alwayspossible.aerodesk.core.profiler.DeviceProfile
 import com.alwayspossible.aerodesk.hostbridge.HostBridgeClient
@@ -62,6 +63,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 enum class WindowKind(val defaultTitle: String, val glyph: DesktopGlyph) {
     EXPLORER("File Explorer", DesktopGlyph.FILE_EXPLORER),
     BROWSER("AeroBrowser", DesktopGlyph.BROWSER),
+    VS_CODE("Visual Studio Code", DesktopGlyph.VS_CODE),
+    WINE_APP("Windows App", DesktopGlyph.WINE_APP),
     NOTEPAD("AeroNotepad", DesktopGlyph.NOTEPAD),
     MUSIC("AeroMusic", DesktopGlyph.MUSIC),
     TERMINAL("AeroDesk Terminal", DesktopGlyph.TERMINAL),
@@ -114,7 +117,8 @@ data class DesktopWindow(
     val snapLayout: SnapLayout = SnapLayout.NONE,
     val zIndex: Int = 1,
     val embeddedSessionId: String? = null,
-    val standaloneWebApp: WebAppShortcut? = null
+    val standaloneWebApp: WebAppShortcut? = null,
+    val wineExePath: String? = null
 )
 
 enum class ExplorerLocation(val label: String, val relPath: String?) {
@@ -334,9 +338,10 @@ class AeroDeskController(
     private val embeddedCollectors = ConcurrentHashMap<String, Job>()
 
     private val backends: List<RuntimeBackend> = listOf(
-        WineBackend(appContext) {
-            _uiState.value.privilegeSnapshot?.activeProvider ?: StandardProvider()
-        },
+        WineBackend(
+            context = appContext,
+            providerResolver = { _uiState.value.privilegeSnapshot?.activeProvider ?: StandardProvider() }
+        ),
         LinuxDevBackend(appContext) {
             _uiState.value.privilegeSnapshot?.activeProvider ?: StandardProvider()
         },
@@ -2245,8 +2250,17 @@ class AeroDeskController(
                 state.copy(backendCards = updatedCards)
             }
             refreshBackendCardsOnly()
-            if (launchResult.launched && !launchResult.serviceUrl.isNullOrBlank()) {
-                openUrlInBrowser(launchResult.serviceUrl!!)
+            if (launchResult.launched) {
+                when (backendId) {
+                    "linux-dev" -> openVsCodeWindow()
+                    "wine-desktop" -> {
+                        val title = command?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                        openWineWindow(exePath = command, title = title)
+                    }
+                    else -> if (!launchResult.serviceUrl.isNullOrBlank()) {
+                        openUrlInBrowser(launchResult.serviceUrl!!)
+                    }
+                }
             }
         }
     }
@@ -2297,9 +2311,65 @@ class AeroDeskController(
         }
     }
 
-    fun wineServiceUrl(): String {
-        return backends.filterIsInstance<WineBackend>().firstOrNull()?.activeServiceUrl
-            ?: WineBackend.DEFAULT_NOVNC_URL
+    fun openVsCodeWindow() {
+        openWindow(WindowKind.VS_CODE)
+    }
+
+    fun openWineWindow(exePath: String? = null, title: String? = null) {
+        val resolvedTitle = title?.takeIf { it.isNotBlank() }
+            ?: exePath?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "Windows App"
+        val compactLandscape = viewportHeightDp < 520f
+        _uiState.update { state ->
+            val z = nextZIndex++
+            val existing = state.windows.firstOrNull { it.kind == WindowKind.WINE_APP }
+            val updatedWindows = if (existing != null) {
+                state.windows.map {
+                    if (it.id == existing.id) {
+                        it.copy(
+                            title = resolvedTitle,
+                            wineExePath = exePath ?: it.wineExePath,
+                            minimized = false,
+                            zIndex = z
+                        )
+                    } else {
+                        it
+                    }
+                }
+            } else {
+                val defaultW = (viewportWidthDp * 0.80f).coerceIn(360f, 760f)
+                val defaultH = (viewportHeightDp * 0.84f).coerceIn(260f, 500f)
+                state.windows + DesktopWindow(
+                    id = "win-wine_app",
+                    kind = WindowKind.WINE_APP,
+                    title = resolvedTitle,
+                    xDp = 24f,
+                    yDp = 16f,
+                    widthDp = defaultW,
+                    heightDp = defaultH,
+                    maximized = compactLandscape,
+                    snapLayout = if (compactLandscape) SnapLayout.FULL else SnapLayout.NONE,
+                    zIndex = z,
+                    wineExePath = exePath
+                )
+            }
+            state.copy(
+                windows = updatedWindows,
+                startMenuOpen = false,
+                startPowerMenuOpen = false,
+                quickSettingsOpen = false,
+                calendarFlyoutOpen = false,
+                hiddenTrayOpen = false,
+                taskViewOpen = false,
+                allMinimizedBeforeShowDesktop = false
+            )
+        }
+        syncEmbeddedFocusAndThrottling()
+    }
+
+    fun wineDisplayEndpoint(): WineDisplayEndpoint {
+        return backends.filterIsInstance<WineBackend>().firstOrNull()?.displayTransport?.endpoint()
+            ?: WineDisplayEndpoint.RfbLoopback()
     }
 
     fun isWinePackInstalled(): Boolean {
@@ -2337,13 +2407,6 @@ class AeroDeskController(
     fun launchWineExe(pathOrChroot: String) {
         val trimmed = pathOrChroot.trim()
         if (trimmed.isEmpty()) return
-        if (!isWinePackInstalled()) {
-            val msg = "Install '${WineBackend.PACK_ID}' in Apps & Runtimes first to run .exe files."
-            appendBackendLog("[wine-desktop] $msg")
-            _uiState.update { it.copy(explorerStatusMessage = msg) }
-            openWindow(WindowKind.APPS_RUNTIMES)
-            return
-        }
         val mapped = mapToWineChrootPath(trimmed)
         if (mapped == null) {
             val msg = "Unsupported path for Wine chroot: $trimmed (place .exe in Workspace or Phone Storage D:)."
@@ -2351,7 +2414,8 @@ class AeroDeskController(
             _uiState.update { it.copy(explorerStatusMessage = msg) }
             return
         }
-        launchBackend("wine-desktop", command = mapped)
+        val title = mapped.substringAfterLast('/').ifBlank { "Windows App" }
+        openWineWindow(exePath = mapped, title = title)
     }
 
     fun runExplorerEntryWithWine(entry: WorkspaceEntry) {

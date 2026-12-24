@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Insights
@@ -45,7 +47,9 @@ enum class DesktopGlyph {
     BROWSER,
     NOTEPAD,
     MUSIC,
-    WEB_APP
+    WEB_APP,
+    VS_CODE,
+    WINE_APP
 }
 
 @Composable
@@ -269,6 +273,24 @@ fun AeroGlyphIcon(
                 size = size,
                 colors = listOf(accent, Color(0xFF0F766E)),
                 icon = Icons.Rounded.Language,
+                iconTint = Color.White
+            )
+        }
+
+        DesktopGlyph.VS_CODE -> {
+            FluentRoundedBadge(
+                size = size,
+                colors = listOf(Color(0xFF0EA5E9), Color(0xFF007ACC)),
+                icon = Icons.Rounded.Code,
+                iconTint = Color.White
+            )
+        }
+
+        DesktopGlyph.WINE_APP -> {
+            FluentRoundedBadge(
+                size = size,
+                colors = listOf(Color(0xFF7C3AED), Color(0xFF4F46E5)),
+                icon = Icons.Rounded.DesktopWindows,
                 iconTint = Color.White
             )
         }

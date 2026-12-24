@@ -7,13 +7,18 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +65,8 @@ import com.alwayspossible.aerodesk.ui.screens.FileExplorerScreen
 import com.alwayspossible.aerodesk.ui.screens.SettingsScreen
 import com.alwayspossible.aerodesk.ui.screens.TaskManagerScreen
 import com.alwayspossible.aerodesk.ui.screens.TerminalScreen
+import com.alwayspossible.aerodesk.ui.screens.VsCodeWindowScreen
+import com.alwayspossible.aerodesk.ui.screens.WineAppWindowScreen
 import java.io.File
 
 @Composable
@@ -155,6 +162,8 @@ fun AeroDeskShell(
                         // Floating / Maximized / Snapped Windows
                         state.windows.sortedBy { it.zIndex }.forEach { window ->
                             val isMainBrowser = window.kind == WindowKind.BROWSER && window.standaloneWebApp == null
+                            val isWineApp = window.kind == WindowKind.WINE_APP
+                            var wineKeyboardOpen by remember(window.id) { mutableStateOf(false) }
                             WindowFrame(
                                 window = window,
                                 isFocused = window.id == focusedWindowId,
@@ -172,6 +181,29 @@ fun AeroDeskShell(
                                     { AeroBrowserTabStrip(browserController = controller.browserController) }
                                 } else {
                                     null
+                                },
+                                titleBarActions = if (isWineApp) {
+                                    {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clickable { wineKeyboardOpen = !wineKeyboardOpen },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Keyboard,
+                                                contentDescription = "Keyboard",
+                                                tint = if (wineKeyboardOpen) {
+                                                    com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette.current.accent
+                                                } else {
+                                                    com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette.current.textPrimary
+                                                },
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
                                 }
                             ) {
                                 when (window.kind) {
@@ -179,6 +211,18 @@ fun AeroDeskShell(
                                     WindowKind.BROWSER -> AeroBrowserScreen(
                                         controller = controller,
                                         standaloneWebApp = window.standaloneWebApp
+                                    )
+                                    WindowKind.VS_CODE -> VsCodeWindowScreen(
+                                        state = state,
+                                        controller = controller
+                                    )
+                                    WindowKind.WINE_APP -> WineAppWindowScreen(
+                                        state = state,
+                                        controller = controller,
+                                        windowTitle = window.title,
+                                        targetExePath = window.wineExePath,
+                                        keyboardToolbarOpen = wineKeyboardOpen,
+                                        onCloseKeyboardToolbar = { wineKeyboardOpen = false }
                                     )
                                     WindowKind.NOTEPAD -> AeroNotepadScreen(
                                         controller = controller,

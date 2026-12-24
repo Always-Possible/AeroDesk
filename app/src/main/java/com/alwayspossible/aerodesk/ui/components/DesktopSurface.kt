@@ -104,6 +104,9 @@ fun DesktopSurface(
             BuiltinDesktopShortcut("browser", "AeroBrowser", DesktopGlyph.BROWSER) {
                 onOpenWindow(WindowKind.BROWSER, null, null)
             },
+            BuiltinDesktopShortcut("vscode", "VS Code", DesktopGlyph.VS_CODE) {
+                onOpenWindow(WindowKind.VS_CODE, null, null)
+            },
             BuiltinDesktopShortcut("notepad", "AeroNotepad", DesktopGlyph.NOTEPAD) {
                 onOpenWindow(WindowKind.NOTEPAD, null, null)
             },

@@ -340,5 +340,6 @@ class LinuxDevBackend(
     companion object {
         const val PACK_ID = "pack-linux-dev-arm64"
         const val CODE_SERVER_URL = "http://127.0.0.1:8443"
+        const val CODE_SERVER_WORKSPACE_URL = "http://127.0.0.1:8443/?folder=/workspace"
     }
 }

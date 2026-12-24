@@ -256,11 +256,17 @@ fun AppsAndRuntimesScreen(
                     )
                     AeroButton(
                         text = when (card.backend.id) {
-                            "linux-dev" -> "Launch code-server"
+                            "linux-dev" -> "Launch VS Code"
                             "wine-desktop" -> "Launch Wine Desktop"
                             else -> "Launch Slot"
                         },
-                        onClick = { controller.launchBackend(card.backend.id) }
+                        onClick = {
+                            when (card.backend.id) {
+                                "linux-dev" -> controller.openVsCodeWindow()
+                                "wine-desktop" -> controller.openWineWindow()
+                                else -> controller.launchBackend(card.backend.id)
+                            }
+                        }
                     )
                     if (card.backend.id == "wine-desktop") {
                         AeroOutlinedButton(
@@ -273,23 +279,14 @@ fun AppsAndRuntimesScreen(
                     }
                     if (card.running && card.backend.id == "linux-dev") {
                         AeroOutlinedButton(
-                            text = "Open in AeroBrowser",
-                            onClick = { controller.openUrlInBrowser("http://127.0.0.1:8443") }
-                        )
-                        AeroOutlinedButton(
-                            text = "External Browser",
-                            onClick = { controller.openUrlExternal("http://127.0.0.1:8443") }
+                            text = "Open Window",
+                            onClick = { controller.openVsCodeWindow() }
                         )
                     }
                     if (card.running && card.backend.id == "wine-desktop") {
-                        val wineUrl = controller.wineServiceUrl()
                         AeroOutlinedButton(
-                            text = "Open Display",
-                            onClick = { controller.openUrlInBrowser(wineUrl) }
-                        )
-                        AeroOutlinedButton(
-                            text = "External Browser",
-                            onClick = { controller.openUrlExternal(wineUrl) }
+                            text = "Open Window",
+                            onClick = { controller.openWineWindow() }
                         )
                     }
                     if (card.running) {

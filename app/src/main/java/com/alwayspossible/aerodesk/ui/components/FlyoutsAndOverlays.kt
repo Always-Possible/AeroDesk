@@ -144,6 +144,8 @@ fun StartMenuOverlay(
             StartAppEntry("File Explorer", "Browse workspace & drives", DesktopGlyph.FILE_EXPLORER, WindowKind.EXPLORER, ExplorerLocation.HOME),
             StartAppEntry("This PC", "Drives & hardware specs", DesktopGlyph.THIS_PC, WindowKind.EXPLORER, ExplorerLocation.THIS_PC),
             StartAppEntry("AeroBrowser", "Desktop WebView browser", DesktopGlyph.BROWSER, WindowKind.BROWSER),
+            StartAppEntry("Visual Studio Code", "Native code-server IDE", DesktopGlyph.VS_CODE, WindowKind.VS_CODE),
+            StartAppEntry("Wine Desktop", "Native Windows app window", DesktopGlyph.WINE_APP, WindowKind.WINE_APP),
             StartAppEntry("AeroNotepad", "Tabbed text editor", DesktopGlyph.NOTEPAD, WindowKind.NOTEPAD),
             StartAppEntry("AeroMusic", "Local audio player", DesktopGlyph.MUSIC, WindowKind.MUSIC),
             StartAppEntry("Recycle Bin", "Deleted workspace items", DesktopGlyph.RECYCLE_BIN, WindowKind.EXPLORER, ExplorerLocation.RECYCLE_BIN),

@@ -14,37 +14,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Wine WoW64 + Box64 + DXVK + Mesa Turnip runtime backend.
- * Uses an Android-chroot-safe Xvfb/Openbox/x11vnc/noVNC display pipeline
- * (with -noshm -noxdamage -listen 127.0.0.1 for GKI kernels without SYSVIPC),
- * verifies BOTH TCP 127.0.0.1:5900 and HTTP 127.0.0.1:6080 before marking Running,
- * and streams full failure logs when either port does not come up.
+ * Uses an Android-chroot-safe Xvfb/Openbox/x11vnc display pipeline
+ * (with -noshm -noxdamage -listen 127.0.0.1 for GKI kernels without SYSVIPC)
+ * exposed cleanly through [WineDisplayTransport] (loopback RFB 127.0.0.1:5900).
  */
 class WineBackend(
     private val context: Context,
+    val displayTransport: WineDisplayTransport = RfbLoopbackTransport(),
     private val providerResolver: () -> PrivilegeProvider = { StandardProvider() }
 ) : RuntimeBackend {
 
     override val id: String = "wine-desktop"
     override val displayName: String = "Wine Desktop (Box64 + DXVK)"
     override val description: String =
-        "Windows compatibility desktop (Debian Trixie + Wine WoW64 + Box64 v0.4.4 + DXVK v3.2.1 + Turnip Vulkan) streamed on 127.0.0.1:6080."
+        "Windows compatibility desktop (Debian Trixie + Wine WoW64 + Box64 v0.4.4 + DXVK v3.2.1 + Turnip Vulkan) rendered natively via ${displayTransport.displayLabel}."
 
     private val packManager = PackManager()
     private val running = AtomicBoolean(false)
     private val launchCancelled = AtomicBoolean(false)
     @Volatile
     private var activePackDir: File? = null
-    @Volatile
-    var activeServiceUrl: String = DEFAULT_NOVNC_URL
-        private set
 
     override fun supports(profile: DeviceProfile): Boolean {
         return profile.totalRamMb >= MIN_WINE_RAM_MB
@@ -65,8 +58,6 @@ class WineBackend(
         val installedPackDir = packManager.getInstalledPackDir(context, targetPackId)
         val entryScript = installedPackDir?.let { File(it, "opt/aerodesk/start-wine.sh") }
             ?.takeIf { it.exists() && it.isFile }
-        val novncUrl = resolveNoVncUrl(installedPackDir)
-        activeServiceUrl = novncUrl
 
         val vulkanIcdPreview = when (profile.gpuFamily) {
             GpuFamily.ADRENO -> TURNIP_ICD_PATH
@@ -85,19 +76,18 @@ class WineBackend(
             "AERODESK_ISOLATION" to containerMode,
             "AERODESK_PACK_ID" to targetPackId,
             "AERODESK_GPU_STACK" to gpuLayerPreview,
+            "AERODESK_TRANSPORT" to displayTransport.displayLabel,
             "VK_ICD_FILENAMES" to vulkanIcdPreview,
             "BOX64_DYNAREC" to "1",
             "WINEARCH" to "win64",
             "WINEPREFIX" to "/workspace/.wineprefix",
             "AERODESK_RAM_CAP_MB" to profile.ramCapMb.toString(),
-            "AERODESK_VNC_PORT" to VNC_PORT.toString(),
-            "AERODESK_NOVNC_URL" to novncUrl,
             "AERODESK_PACK_DIR" to (installedPackDir?.absolutePath ?: "(not installed)")
         )
 
         val ready = supports(profile) && installedPackDir != null && entryScript != null
         val statusLabel = when {
-            running.get() -> "Running (5900 + 6080)"
+            running.get() -> "Running (${displayTransport.displayLabel})"
             !supports(profile) -> "Low-RAM Advisory"
             installedPackDir != null && entryScript != null -> "Ready ($containerMode)"
             installedPackDir != null -> "Rootfs Incomplete"
@@ -106,13 +96,13 @@ class WineBackend(
 
         val summary = when {
             running.get() ->
-                "Wine Desktop is live on $novncUrl (VNC :$VNC_PORT verified, $containerMode, $gpuLayerPreview). Tap Open Display, Run .exe, or Stop Wine."
+                "Wine Desktop is live via ${displayTransport.displayLabel} ($containerMode, $gpuLayerPreview)."
             !supports(profile) ->
                 "Device RAM (${profile.totalRamMb} MB) is below ${MIN_WINE_RAM_MB} MB; Linux Dev workspace is recommended."
             installedPackDir != null && entryScript != null && profile.privilegeMode != PrivilegeMode.ROOT_SU ->
                 "Pack $targetPackId installed at ${installedPackDir.absolutePath}. Note: ROOT_SU is currently required for chroot Wine launch (PRoot support coming next)."
             installedPackDir != null && entryScript != null ->
-                "Pack $targetPackId installed at ${installedPackDir.absolutePath}. Ready with $gpuLayerPreview, Box64 v0.4.4, and DXVK v3.2.1."
+                "Pack $targetPackId installed. Ready for native RFB rendering with $gpuLayerPreview, Box64 v0.4.4, and DXVK v3.2.1."
             installedPackDir != null ->
                 "Pack directory found at ${installedPackDir.absolutePath}, but opt/aerodesk/start-wine.sh is missing."
             else ->
@@ -149,17 +139,21 @@ class WineBackend(
         }
 
         val targetExe = command?.trim()?.takeIf { it.isNotEmpty() }
-        val novncUrl = resolveNoVncUrl(packDir)
-        activeServiceUrl = novncUrl
         activePackDir = packDir
         val rootPath = packDir.canonicalPath
 
-        // Smart Run .exe on an already-running healthy session (both VNC :5900 and noVNC :6080 live)
-        val vncAlreadyLive = isTcpPortOpen(LOOPBACK_HOST, VNC_PORT)
-        val novncAlreadyLive = isHttpReady(NOVNC_BASE_URL)
-        if (targetExe != null && vncAlreadyLive && novncAlreadyLive) {
+        // Smart Run .exe on an already-live display transport (TCP 127.0.0.1:5900)
+        if (displayTransport.isReady()) {
             running.set(true)
-            onOutput("[wine-desktop] Display already live (:$VNC_PORT + :$NOVNC_PORT). Launching .exe on DISPLAY=:0: $targetExe")
+            if (targetExe == null) {
+                onOutput("[wine-desktop] Reusing active display (${displayTransport.displayLabel})")
+                return@withContext BackendLaunchResult(
+                    launched = true,
+                    message = "Wine Desktop active (${displayTransport.displayLabel})",
+                    sessionId = "wine-rfb-5900"
+                )
+            }
+            onOutput("[wine-desktop] Display already live (${displayTransport.displayLabel}). Launching .exe on DISPLAY=:0: $targetExe")
             val runExeScript = buildString {
                 appendLine("set -e")
                 appendLine("R='${shQuote(rootPath)}'")
@@ -188,12 +182,11 @@ class WineBackend(
             }
             val exeRes = provider.exec(runExeScript, timeoutMs = 12_000L)
             return@withContext if (exeRes.exitCode == 0) {
-                onOutput("[wine-desktop] Started $targetExe on $novncUrl")
+                onOutput("[wine-desktop] Started $targetExe on DISPLAY=:0")
                 BackendLaunchResult(
                     launched = true,
-                    message = "Running $targetExe on Wine Desktop",
-                    sessionId = "wine-6080",
-                    serviceUrl = novncUrl
+                    message = "Running $targetExe",
+                    sessionId = "wine-rfb-5900"
                 )
             } else {
                 val err = exeRes.stderr.ifBlank { "exit ${exeRes.exitCode}" }
@@ -207,7 +200,7 @@ class WineBackend(
         val phoneDir = File("/storage/emulated/0")
         val hasPhoneDir = phoneDir.exists() && phoneDir.isDirectory
 
-        onOutput("[wine-desktop] Preparing Android-chroot mounts & refreshing start-wine.sh...")
+        onOutput("[wine-desktop] Preparing Android-chroot mounts & native RFB launcher...")
         val mountAndRefreshScript = buildString {
             appendLine("set -e")
             appendLine("R='${shQuote(rootPath)}'")
@@ -227,7 +220,7 @@ class WineBackend(
             if (hasPhoneDir) {
                 appendLine("if [ -d /storage/emulated/0 ]; then mountpoint -q \"\$R/mnt/phone\" || mount --bind /storage/emulated/0 \"\$R/mnt/phone\" 2>/dev/null || true; fi")
             }
-            // Write Android-chroot-safe launcher without requiring pack re-download
+            // Refresh Android-chroot-safe RFB-only launcher (no websockify / noVNC)
             appendLine("cat <<'AERODESK_START_WINE_EOF' > \"\$R/opt/aerodesk/start-wine.sh\"")
             append(buildStartWineScript())
             appendLine("AERODESK_START_WINE_EOF")
@@ -244,11 +237,11 @@ class WineBackend(
         }
 
         val launchArg = if (targetExe != null) " '${shQuote(targetExe)}'" else ""
-        onOutput("[wine-desktop] Starting hardened Xvfb/Openbox/x11vnc/websockify + Wine${if (targetExe != null) " ($targetExe)" else ""}...")
+        onOutput("[wine-desktop] Starting Xvfb/Openbox/x11vnc + Wine${if (targetExe != null) " ($targetExe)" else ""}...")
         val startScript = buildString {
             appendLine("set -e")
             appendLine("R='${shQuote(rootPath)}'")
-            appendLine("rm -f \"\$R$WINE_LOG_FILE\" \"\$R$XVFB_LOG_FILE\" \"\$R$OPENBOX_LOG_FILE\" \"\$R$X11VNC_LOG_FILE\" \"\$R$WEBSOCKIFY_LOG_FILE\" \"\$R$PID_FILE\"")
+            appendLine("rm -f \"\$R$WINE_LOG_FILE\" \"\$R$XVFB_LOG_FILE\" \"\$R$OPENBOX_LOG_FILE\" \"\$R$X11VNC_LOG_FILE\" \"\$R$PID_FILE\"")
             appendLine(
                 "chroot \"\$R\" /usr/bin/env -i " +
                     "HOME=/root " +
@@ -277,10 +270,8 @@ class WineBackend(
 
         val hostLogFile = File(packDir, WINE_LOG_FILE.trimStart('/'))
         var lastLogLines = 0
-        var vncReady = false
-        var novncReady = false
 
-        // Do NOT mark running=true until BOTH TCP 127.0.0.1:5900 and HTTP 127.0.0.1:6080 respond
+        // Poll ONLY the configured display transport (TCP 127.0.0.1:5900)
         for (attempt in 1..45) {
             if (launchCancelled.get()) {
                 running.set(false)
@@ -293,47 +284,37 @@ class WineBackend(
                     lastLogLines = lines.size
                 }
             }
-            vncReady = isTcpPortOpen(LOOPBACK_HOST, VNC_PORT)
-            novncReady = isHttpReady(NOVNC_BASE_URL)
-            if (vncReady && novncReady) {
+            if (displayTransport.isReady()) {
                 running.set(true)
-                onOutput("[wine-desktop] Verified VNC :$VNC_PORT + noVNC :$NOVNC_PORT ready (${attempt}s) -> $novncUrl")
+                onOutput("[wine-desktop] Display ready (${displayTransport.displayLabel}, ${attempt}s)")
                 return@withContext BackendLaunchResult(
                     launched = true,
                     message = if (targetExe != null) {
-                        "Wine Desktop listening on $novncUrl (running $targetExe)"
+                        "Running $targetExe (${displayTransport.displayLabel})"
                     } else {
-                        "Wine Desktop listening on $novncUrl (VNC :$VNC_PORT verified)"
+                        "Wine Desktop ready (${displayTransport.displayLabel})"
                     },
-                    sessionId = "wine-6080",
-                    serviceUrl = novncUrl
+                    sessionId = "wine-rfb-5900"
                 )
             }
             delay(1_000L)
         }
 
-        vncReady = isTcpPortOpen(LOOPBACK_HOST, VNC_PORT)
-        novncReady = isHttpReady(NOVNC_BASE_URL)
-        if (vncReady && novncReady) {
+        if (displayTransport.isReady()) {
             running.set(true)
             return@withContext BackendLaunchResult(
                 launched = true,
-                message = "Wine Desktop listening on $novncUrl (VNC :$VNC_PORT verified)",
-                sessionId = "wine-6080",
-                serviceUrl = novncUrl
+                message = "Wine Desktop ready (${displayTransport.displayLabel})",
+                sessionId = "wine-rfb-5900"
             )
         }
 
         running.set(false)
-        val missing = buildList {
-            if (!vncReady) add("VNC 127.0.0.1:$VNC_PORT")
-            if (!novncReady) add("noVNC 127.0.0.1:$NOVNC_PORT")
-        }.joinToString(" and ")
-        onOutput("[wine-desktop] Timeout after 45s — unreachable: $missing")
+        onOutput("[wine-desktop] Timeout after 45s — ${displayTransport.displayLabel} unreachable.")
         streamFailureLogs(packDir, onOutput)
         return@withContext BackendLaunchResult(
             launched = false,
-            message = "Wine Desktop failed readiness check ($missing unreachable). Check Live Backend Log for details."
+            message = "Wine display (${displayTransport.displayLabel}) did not respond within 45s. Check Live Backend Log."
         )
     }
 
@@ -367,7 +348,6 @@ class WineBackend(
             appendLine("  if [ -n \"\$PID\" ]; then kill -TERM \"\$PID\" 2>/dev/null || true; sleep 1; kill -KILL \"\$PID\" 2>/dev/null || true; fi")
             appendLine("  rm -f \"\$R$PID_FILE\"")
             appendLine("fi")
-            // Terminate strictly processes whose chroot rootfs matches this pack directory
             appendLine("for p in /proc/[0-9]*; do")
             appendLine("  rt=\$(readlink \"\$p/root\" 2>/dev/null || true)")
             appendLine("  if [ \"\$rt\" = \"\$R\" ]; then")
@@ -383,8 +363,6 @@ class WineBackend(
             appendLine("    kill -KILL \"\$pid\" 2>/dev/null || true")
             appendLine("  fi")
             appendLine("done")
-            // Scoped fallbacks for display/wine stack daemons
-            appendLine("pkill -f 'websockify.*127.0.0.1:6080' 2>/dev/null || true")
             appendLine("pkill -f 'x11vnc.*-rfbport 5900' 2>/dev/null || true")
             appendLine("pkill -f 'Xvfb :0' 2>/dev/null || true")
             appendLine("pkill -f 'wineserver' 2>/dev/null || true")
@@ -419,7 +397,6 @@ class WineBackend(
         val logs = listOf(
             "xvfb" to XVFB_LOG_FILE,
             "x11vnc" to X11VNC_LOG_FILE,
-            "websockify" to WEBSOCKIFY_LOG_FILE,
             "wine" to WINE_LOG_FILE
         )
         logs.forEach { (tag, pathInRoot) ->
@@ -436,52 +413,17 @@ class WineBackend(
         }
     }
 
-    private fun resolveNoVncUrl(packDir: File?): String {
-        if (packDir != null) {
-            if (File(packDir, "usr/share/novnc/vnc.html").exists()) {
-                return DEFAULT_NOVNC_URL
-            }
-            if (File(packDir, "usr/share/novnc/vnc_lite.html").exists()) {
-                return LITE_NOVNC_URL
-            }
-        }
-        return FALLBACK_NOVNC_URL
-    }
-
-    private fun isTcpPortOpen(host: String, port: Int): Boolean = runCatching {
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress(host, port), 800)
-            true
-        }
-    }.getOrDefault(false)
-
-    private fun isHttpReady(urlStr: String): Boolean = runCatching {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 1_000
-            readTimeout = 1_000
-            instanceFollowRedirects = false
-            requestMethod = "GET"
-        }
-        try {
-            conn.responseCode in 200..499
-        } finally {
-            conn.disconnect()
-        }
-    }.getOrDefault(false)
-
     private fun shQuote(value: String): String = value.replace("'", "'\\''")
 
     /**
-     * Generates an Android-GKI-safe launcher script inside the installed pack rootfs:
-     * - Verifies Xvfb :0 via xdpyinfo (cleans stale sockets only when dead)
-     * - Launches x11vnc with -noshm -noxdamage -listen 127.0.0.1 -ncache 0
-     * - Verifies TCP 127.0.0.1:5900 before launching websockify on 127.0.0.1:6080
-     * - Detects native ARM64 Wine WoW64 vs x86_64 Wine (via box64) cleanly
+     * Generates an Android-GKI-safe launcher script using ONLY Xvfb :0,
+     * minimal borderless Openbox, x11vnc (-noshm -noxdamage -listen 127.0.0.1 -ncache 0),
+     * and Wine/Box64 — zero websockify and zero noVNC.
      */
     private fun buildStartWineScript(): String = """
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# AeroDesk Android-chroot-safe Wine + Adreno Turnip + Box64 + DXVK launcher
+# AeroDesk Android-chroot-safe Wine + Adreno Turnip + Box64 + DXVK RFB launcher
 # Powered by Always Possible
 
 set -uo pipefail
@@ -570,13 +512,13 @@ else
   echo "[wine-desktop] Xvfb :0 ready"
 fi
 
-# 2. Start Openbox window manager if not running
+# 2. Start minimal Openbox window manager if not running
 if ! pgrep -x openbox >/dev/null 2>&1; then
   openbox >/tmp/aerodesk-openbox.log 2>&1 &
   STARTED_PIDS+=("${'$'}!")
 fi
 
-# 3. Start x11vnc with Android-GKI-safe flags (-noshm -noxdamage -listen 127.0.0.1 -ncache 0)
+# 3. Start x11vnc directly for NativeRfbView (Android GKI-safe flags)
 if is_tcp_open 5900; then
   echo "[wine-desktop] reusing live x11vnc on 127.0.0.1:5900"
 else
@@ -595,31 +537,7 @@ else
   echo "[wine-desktop] x11vnc ready on 127.0.0.1:5900"
 fi
 
-# 4. Start websockify/noVNC strictly on loopback 127.0.0.1:6080 -> 127.0.0.1:5900
-if is_tcp_open 6080; then
-  echo "[wine-desktop] reusing live websockify on 127.0.0.1:6080"
-else
-  NOVNC_WEB="/usr/share/novnc"
-  echo "[wine-desktop] starting websockify on 127.0.0.1:6080 -> 127.0.0.1:5900..."
-  if [ -d "${'$'}NOVNC_WEB" ]; then
-    websockify --web="${'$'}NOVNC_WEB" 127.0.0.1:6080 127.0.0.1:5900 >/tmp/aerodesk-websockify.log 2>&1 &
-  else
-    websockify 127.0.0.1:6080 127.0.0.1:5900 >/tmp/aerodesk-websockify.log 2>&1 &
-  fi
-  STARTED_PIDS+=("${'$'}!")
-  for _ in ${'$'}(seq 1 40); do
-    is_tcp_open 6080 && break
-    sleep 0.25
-  done
-  if ! is_tcp_open 6080; then
-    echo "[wine-desktop] ERROR: websockify failed to listen on 127.0.0.1:6080"
-    tail -n 15 /tmp/aerodesk-websockify.log 2>/dev/null || true
-    exit 1
-  fi
-  echo "[wine-desktop] websockify ready on 127.0.0.1:6080"
-fi
-
-# 5. Locate Wine binary (native ARM64 WoW64 vs x86_64 via box64)
+# 4. Locate Wine binary (native ARM64 WoW64 vs x86_64 via box64)
 WINE_BIN="${'$'}(command -v wine64 || command -v wine || true)"
 if [ -z "${'$'}WINE_BIN" ]; then
   echo "[wine-desktop] ERROR: wine64/wine binary not found"
@@ -627,7 +545,6 @@ if [ -z "${'$'}WINE_BIN" ]; then
 fi
 USE_BOX64=0
 if command -v box64 >/dev/null 2>&1; then
-  # ELF e_machine == 0x003e (x86_64) at byte offset 18
   EM="${'$'}(od -An -t u2 -j 18 -N 2 "${'$'}WINE_BIN" 2>/dev/null | tr -d '[:space:]' || true)"
   if [ "${'$'}EM" = "62" ]; then
     USE_BOX64=1
@@ -641,7 +558,7 @@ else
   run_wine() { "${'$'}WINE_BIN" "${'$'}@"; }
 fi
 
-# 6. Initialize WINEPREFIX once and stage DXVK DLLs non-destructively
+# 5. Initialize WINEPREFIX once and stage DXVK DLLs non-destructively
 MARKER="${'$'}WINEPREFIX/.aerodesk_dxvk_staged"
 if [ ! -f "${'$'}WINEPREFIX/system.reg" ]; then
   echo "[wine-desktop] initializing Wine prefix at ${'$'}WINEPREFIX..."
@@ -656,7 +573,7 @@ if [ ! -f "${'$'}MARKER" ] && [ -d /opt/aerodesk/dxvk ]; then
   date -u +"%Y-%m-%dT%H:%M:%SZ" > "${'$'}MARKER"
 fi
 
-echo "[wine-desktop] ready (DISPLAY=:0, VNC=127.0.0.1:5900, noVNC=127.0.0.1:6080, WINEPREFIX=${'$'}WINEPREFIX)"
+echo "[wine-desktop] ready (DISPLAY=:0, VNC=127.0.0.1:5900, WINEPREFIX=${'$'}WINEPREFIX)"
 
 if [ "${'$'}#" -gt 0 ]; then
   echo "[wine-desktop] launching target: ${'$'}*"
@@ -666,7 +583,6 @@ else
   run_wine winecfg &
 fi
 
-# Keep display daemons alive until stopped cleanly
 if [ "${'$'}{#STARTED_PIDS[@]}" -gt 0 ]; then
   wait "${'$'}{STARTED_PIDS[0]}"
 fi
@@ -675,21 +591,13 @@ fi
     companion object {
         const val PACK_ID = "pack-adreno-turnip-arm64"
         const val TURNIP_ICD_PATH = "/opt/aerodesk/packs/turnip/freedreno_icd.aarch64.json"
-        const val LOOPBACK_HOST = "127.0.0.1"
-        const val VNC_PORT = 5900
-        const val NOVNC_PORT = 6080
-        const val NOVNC_BASE_URL = "http://127.0.0.1:6080/"
-        const val DEFAULT_NOVNC_URL =
-            "http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale&reconnect=true&path=websockify"
-        const val LITE_NOVNC_URL =
-            "http://127.0.0.1:6080/vnc_lite.html?autoconnect=true&scale=true&reconnect=true&path=websockify"
-        const val FALLBACK_NOVNC_URL = "http://127.0.0.1:6080/"
+        const val RFB_HOST = "127.0.0.1"
+        const val RFB_PORT = 5900
         private const val PID_FILE = "/tmp/aerodesk-wine.pid"
         private const val WINE_LOG_FILE = "/tmp/aerodesk-wine.log"
         private const val XVFB_LOG_FILE = "/tmp/aerodesk-xvfb.log"
         private const val OPENBOX_LOG_FILE = "/tmp/aerodesk-openbox.log"
         private const val X11VNC_LOG_FILE = "/tmp/aerodesk-x11vnc.log"
-        private const val WEBSOCKIFY_LOG_FILE = "/tmp/aerodesk-websockify.log"
         private const val MIN_WINE_RAM_MB = 6500L
     }
 }

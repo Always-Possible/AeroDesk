@@ -633,11 +633,11 @@ fun FileExplorerScreen(
                         controller = controller,
                         onRequestPermission = requestPhoneStorageAccess,
                         onOpenSaf = { safLauncher.launch(null) },
-                        onExeOpen = { entry -> pendingExeEntry = entry }
+                        onExeOpen = { entry -> controller.runExplorerEntryWithWine(entry) }
                     )
                     ExplorerLocation.SAF_TREE -> SafFolderView(state, controller)
                     else -> WorkspaceEntriesView(state, controller) { entry ->
-                        pendingExeEntry = entry
+                        controller.runExplorerEntryWithWine(entry)
                     }
                 }
             }

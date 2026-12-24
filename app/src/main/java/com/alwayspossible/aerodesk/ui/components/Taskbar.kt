@@ -104,11 +104,13 @@ fun Taskbar(
     val pinnedKinds = listOf(
         WindowKind.EXPLORER,
         WindowKind.BROWSER,
+        WindowKind.VS_CODE,
         WindowKind.TERMINAL,
         WindowKind.TASK_MANAGER,
         WindowKind.SETTINGS
     )
     val dynamicKinds = listOf(
+        WindowKind.WINE_APP,
         WindowKind.NOTEPAD,
         WindowKind.MUSIC,
         WindowKind.APPS_RUNTIMES,

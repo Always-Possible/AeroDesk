@@ -70,6 +70,7 @@ fun WindowFrame(
     onResize: (Float, Float) -> Unit,
     titleBarHeightDp: Float = 32f,
     headerContent: (@Composable RowScope.() -> Unit)? = null,
+    titleBarActions: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     if (window.minimized) return
@@ -162,6 +163,9 @@ fun WindowFrame(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (titleBarActions != null) {
+                            titleBarActions()
+                        }
                         TitleBarButton(
                             onClick = onMinimize,
                             hoverTint = palette.hoverBg
