@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -67,6 +68,8 @@ fun WindowFrame(
     onSnap: (SnapLayout) -> Unit,
     onMove: (Float, Float) -> Unit,
     onResize: (Float, Float) -> Unit,
+    titleBarHeightDp: Float = 32f,
+    headerContent: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     if (window.minimized) return
@@ -113,11 +116,11 @@ fun WindowFrame(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Slim 32 dp Windows 11 Title Bar
+                // Slim Windows 11 Title Bar (supports merged browser tab strip)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(32.dp)
+                        .height(titleBarHeightDp.dp)
                         .background(if (isFocused) palette.titleBarFocusedBg else palette.titleBarBg)
                         .pointerInput(window.id, window.maximized) {
                             detectDragGestures(
@@ -144,14 +147,18 @@ fun WindowFrame(
                             size = 16.dp,
                             accent = palette.accent
                         )
-                        Text(
-                            text = window.title,
-                            color = palette.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (headerContent != null) {
+                            headerContent()
+                        } else {
+                            Text(
+                                text = window.title,
+                                color = palette.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {

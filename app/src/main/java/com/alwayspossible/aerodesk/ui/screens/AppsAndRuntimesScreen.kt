@@ -334,7 +334,7 @@ fun AppsAndRuntimesScreen(
                         )
                     }
 
-                    if (statusMsg != null) {
+                    if (statusMsg != null && !(packState == PackInstallState.INSTALLED && statusMsg.contains("cancelled", ignoreCase = true))) {
                         Text(statusMsg, color = palette.textSecondary, fontSize = 11.sp)
                     }
 

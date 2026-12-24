@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import com.alwayspossible.aerodesk.apps.AndroidAppRepository
 import com.alwayspossible.aerodesk.apps.InstalledAndroidApp
 import com.alwayspossible.aerodesk.backend.AvfVmBackend
+import com.alwayspossible.aerodesk.browser.BrowserController
 import com.alwayspossible.aerodesk.backend.BackendPrepareResult
 import com.alwayspossible.aerodesk.backend.LinuxDevBackend
 import com.alwayspossible.aerodesk.backend.RuntimeBackend
@@ -309,6 +310,14 @@ class AeroDeskController(
     private val personalizationPrefs = PersonalizationPrefs(appContext)
     val workspaceFs = WorkspaceFs(appContext)
     val phoneStorage = PhoneStorageManager(appContext)
+    val browserController = BrowserController(
+        context = appContext,
+        workspaceFs = workspaceFs,
+        phoneStorage = phoneStorage,
+        isNetworkOffline = { _uiState.value.networkStatus.transport == NetworkTransport.OFFLINE },
+        getNetworkLabel = { _uiState.value.networkStatus.label },
+        onRefreshExplorer = { refreshExplorer() }
+    )
     private val androidAppsRepo = AndroidAppRepository(appContext)
     private val profiler = CapabilityProfiler(appContext)
     private val privilegeManager = PrivilegeManager(appContext)
@@ -424,6 +433,7 @@ class AeroDeskController(
             }
         }
         stopAllEmbeddedSessions()
+        browserController.destroyAllTabs()
         hostBridgeDaemon.stop()
     }
 
@@ -1007,7 +1017,12 @@ class AeroDeskController(
         val updated = manifest.packs.associate { p ->
             p.id to packManager.getPackState(appContext, p.id)
         }
-        _uiState.update { it.copy(packStates = updated) }
+        _uiState.update { state ->
+            val cleanedMsgs = state.packStatusMessages.filterNot { (id, msg) ->
+                updated[id] == PackInstallState.INSTALLED && msg.contains("cancelled", ignoreCase = true)
+            }
+            state.copy(packStates = updated, packStatusMessages = cleanedMsgs)
+        }
     }
 
     fun downloadAndVerifyPack(pack: RuntimePack) {
@@ -1095,7 +1110,12 @@ class AeroDeskController(
     }
 
     fun openUrlInBrowser(url: String) {
-        _uiState.update { it.copy(pendingBrowserUrl = url) }
+        browserController.openUrl(
+            rawUrl = url,
+            desktopSite = true,
+            zoomPercent = 80,
+            collapseBookmarksIfLocal = true
+        )
         openWindow(WindowKind.BROWSER)
     }
 
@@ -1537,6 +1557,9 @@ class AeroDeskController(
     fun closeWindow(id: String) {
         val win = _uiState.value.windows.firstOrNull { it.id == id }
         stopEmbeddedSession(win?.embeddedSessionId)
+        if (win?.kind == WindowKind.BROWSER && win.standaloneWebApp == null) {
+            browserController.destroyAllTabs()
+        }
         _uiState.update { state ->
             state.copy(windows = state.windows.filterNot { it.id == id })
         }
@@ -1545,6 +1568,7 @@ class AeroDeskController(
 
     fun closeAllWindows() {
         stopAllEmbeddedSessions()
+        browserController.destroyAllTabs()
         _uiState.update { it.copy(windows = emptyList(), taskViewOpen = false) }
     }
 

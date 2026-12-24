@@ -37,6 +37,7 @@ import com.alwayspossible.aerodesk.ui.components.WebAppInstallerDialog
 import com.alwayspossible.aerodesk.ui.components.WindowFrame
 import com.alwayspossible.aerodesk.ui.screens.AboutScreen
 import com.alwayspossible.aerodesk.ui.screens.AeroBrowserScreen
+import com.alwayspossible.aerodesk.ui.screens.AeroBrowserTabStrip
 import com.alwayspossible.aerodesk.ui.screens.AeroDeskSplashScreen
 import com.alwayspossible.aerodesk.ui.screens.AeroMusicScreen
 import com.alwayspossible.aerodesk.ui.screens.AeroNotepadScreen
@@ -114,6 +115,7 @@ fun AeroDeskShell(controller: AeroDeskController) {
 
                         // Floating / Maximized / Snapped Windows
                         state.windows.sortedBy { it.zIndex }.forEach { window ->
+                            val isMainBrowser = window.kind == WindowKind.BROWSER && window.standaloneWebApp == null
                             WindowFrame(
                                 window = window,
                                 isFocused = window.id == focusedWindowId,
@@ -125,15 +127,19 @@ fun AeroDeskShell(controller: AeroDeskController) {
                                 onMaximize = { controller.toggleMaximize(window.id) },
                                 onSnap = { layout -> controller.snapWindow(window.id, layout, workW, workH) },
                                 onMove = { dx, dy -> controller.moveWindow(window.id, dx, dy, workW, workH) },
-                                onResize = { dw, dh -> controller.resizeWindow(window.id, dw, dh, workW, workH) }
+                                onResize = { dw, dh -> controller.resizeWindow(window.id, dw, dh, workW, workH) },
+                                titleBarHeightDp = if (isMainBrowser) 34f else 32f,
+                                headerContent = if (isMainBrowser) {
+                                    { AeroBrowserTabStrip(browserController = controller.browserController) }
+                                } else {
+                                    null
+                                }
                             ) {
                                 when (window.kind) {
                                     WindowKind.EXPLORER -> FileExplorerScreen(state = state, controller = controller)
                                     WindowKind.BROWSER -> AeroBrowserScreen(
                                         controller = controller,
-                                        standaloneWebApp = window.standaloneWebApp,
-                                        pendingOpenUrl = if (window.standaloneWebApp == null) state.pendingBrowserUrl else null,
-                                        onPendingUrlConsumed = { controller.clearPendingBrowserUrl() }
+                                        standaloneWebApp = window.standaloneWebApp
                                     )
                                     WindowKind.NOTEPAD -> AeroNotepadScreen(
                                         controller = controller,
