@@ -156,48 +156,21 @@ fun buildAeroPalette(
 }
 
 val AeroDeskTypography = Typography(
-    headlineSmall = TextStyle(
-        fontFamily = AeroSansFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
-        lineHeight = 22.sp
-    ),
-    titleMedium = TextStyle(
-        fontFamily = AeroSansFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 18.sp
-    ),
-    titleSmall = TextStyle(
-        fontFamily = AeroSansFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 13.sp,
-        lineHeight = 17.sp
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = AeroSansFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 17.sp
-    ),
-    bodySmall = TextStyle(
-        fontFamily = AeroSansFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 16.sp
-    ),
-    labelMedium = TextStyle(
-        fontFamily = AeroSansFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 14.sp
-    ),
-    labelSmall = TextStyle(
-        fontFamily = AeroSansFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 10.sp,
-        lineHeight = 13.sp
-    )
+    displayLarge = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.Normal, fontSize = 30.sp, lineHeight = 36.sp),
+    displayMedium = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.Normal, fontSize = 24.sp, lineHeight = 30.sp),
+    displaySmall = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 25.sp),
+    headlineLarge = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 24.sp),
+    headlineMedium = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, lineHeight = 22.sp),
+    headlineSmall = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 20.sp),
+    titleLarge = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 20.sp),
+    titleMedium = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 18.sp),
+    titleSmall = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 17.sp),
+    bodyLarge = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.sp),
+    bodyMedium = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 16.sp),
+    bodySmall = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.Normal, fontSize = 11.5.sp, lineHeight = 15.sp),
+    labelLarge = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
+    labelMedium = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp),
+    labelSmall = TextStyle(fontFamily = AeroSansFamily, fontWeight = FontWeight.Medium, fontSize = 10.sp, lineHeight = 13.sp)
 )
 
 @Composable

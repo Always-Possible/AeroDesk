@@ -100,7 +100,11 @@ enum class SnapLayout {
     FULL,
     LEFT_HALF,
     RIGHT_HALF,
+    LEFT_60,
+    RIGHT_40,
     TOP_LEFT,
+    TOP_RIGHT,
+    BOTTOM_LEFT,
     BOTTOM_RIGHT
 }
 
@@ -1486,7 +1490,6 @@ class AeroDeskController(
             _uiState.update { it.copy(settingsCategory = settingsCategory) }
         }
 
-        val compactLandscape = viewportHeightDp < 520f
         _uiState.update { state ->
             val z = nextZIndex++
             val existing = if (kind == WindowKind.ANDROID_EMBEDDED) {
@@ -1510,19 +1513,21 @@ class AeroDeskController(
                     }
                 }
             } else {
-                val offset = (state.windows.size % 4) * 22f
-                val defaultW = (viewportWidthDp * 0.72f).coerceIn(320f, 680f)
-                val defaultH = (viewportHeightDp * 0.80f).coerceIn(240f, 480f)
+                val offset = (state.windows.size % 5) * 24f
+                val defaultW = (viewportWidthDp * 0.80f).coerceIn(320f, (viewportWidthDp - 24f).coerceAtLeast(320f))
+                val defaultH = (viewportHeightDp * 0.82f).coerceIn(220f, (viewportHeightDp - 24f).coerceAtLeast(220f))
+                val maxX = (viewportWidthDp - defaultW).coerceAtLeast(0f)
+                val maxY = (viewportHeightDp - defaultH).coerceAtLeast(0f)
                 val created = DesktopWindow(
                     id = "win-${kind.name.lowercase()}",
                     kind = kind,
                     title = updatedTitle,
-                    xDp = 20f + offset,
-                    yDp = 16f + offset,
+                    xDp = (18f + offset).coerceIn(0f, maxX),
+                    yDp = (12f + offset * 0.75f).coerceIn(0f, maxY),
                     widthDp = defaultW,
                     heightDp = defaultH,
-                    maximized = compactLandscape,
-                    snapLayout = if (compactLandscape) SnapLayout.FULL else SnapLayout.NONE,
+                    maximized = false,
+                    snapLayout = SnapLayout.NONE,
                     zIndex = z
                 )
                 state.windows + created
@@ -1684,6 +1689,29 @@ class AeroDeskController(
                                 zIndex = z
                             )
                         }
+                        SnapLayout.LEFT_60 -> win.copy(
+                            maximized = false,
+                            snapLayout = SnapLayout.LEFT_60,
+                            xDp = 0f,
+                            yDp = 0f,
+                            widthDp = (workW * 0.60f).coerceAtLeast(260f),
+                            heightDp = workH.coerceAtLeast(200f),
+                            minimized = false,
+                            zIndex = z
+                        )
+                        SnapLayout.RIGHT_40 -> {
+                            val w = (workW * 0.40f).coerceAtLeast(260f)
+                            win.copy(
+                                maximized = false,
+                                snapLayout = SnapLayout.RIGHT_40,
+                                xDp = (workW - w).coerceAtLeast(0f),
+                                yDp = 0f,
+                                widthDp = w,
+                                heightDp = workH.coerceAtLeast(200f),
+                                minimized = false,
+                                zIndex = z
+                            )
+                        }
                         SnapLayout.TOP_LEFT -> win.copy(
                             maximized = false,
                             snapLayout = SnapLayout.TOP_LEFT,
@@ -1694,6 +1722,32 @@ class AeroDeskController(
                             minimized = false,
                             zIndex = z
                         )
+                        SnapLayout.TOP_RIGHT -> {
+                            val w = (workW / 2f).coerceAtLeast(260f)
+                            win.copy(
+                                maximized = false,
+                                snapLayout = SnapLayout.TOP_RIGHT,
+                                xDp = (workW - w).coerceAtLeast(0f),
+                                yDp = 0f,
+                                widthDp = w,
+                                heightDp = (workH / 2f).coerceAtLeast(180f),
+                                minimized = false,
+                                zIndex = z
+                            )
+                        }
+                        SnapLayout.BOTTOM_LEFT -> {
+                            val h = (workH / 2f).coerceAtLeast(180f)
+                            win.copy(
+                                maximized = false,
+                                snapLayout = SnapLayout.BOTTOM_LEFT,
+                                xDp = 0f,
+                                yDp = (workH - h).coerceAtLeast(0f),
+                                widthDp = (workW / 2f).coerceAtLeast(260f),
+                                heightDp = h,
+                                minimized = false,
+                                zIndex = z
+                            )
+                        }
                         SnapLayout.BOTTOM_RIGHT -> {
                             val w = (workW / 2f).coerceAtLeast(260f)
                             val h = (workH / 2f).coerceAtLeast(180f)
@@ -2228,9 +2282,21 @@ class AeroDeskController(
         refreshBackendCardsOnly()
     }
 
+    fun readWineDiagnosticLogs(): List<String> {
+        return backends.filterIsInstance<WineBackend>().firstOrNull()?.readRecentLogs()
+            ?: emptyList()
+    }
+
     fun launchBackend(backendId: String, command: String? = null) {
         val profile = _uiState.value.profile ?: return
         val backend = backends.firstOrNull { it.id == backendId } ?: return
+        if (backend is WineBackend) {
+            // Derive landscape framebuffer matching window/phone aspect (multiples of 8)
+            val aspect = if (viewportHeightDp > 0f) (viewportWidthDp / viewportHeightDp).coerceIn(1.33f, 2.3f) else 2.0f
+            val fbW = 1280
+            val fbH = (((fbW / aspect).toInt() + 4) / 8 * 8).coerceIn(544, 960)
+            backend.updatePreferredResolution(fbW, fbH)
+        }
         scope.launch {
             appendBackendLog("Launching ${backend.displayName}...")
             val launchResult = backend.launch(profile, command) { line ->
@@ -2319,7 +2385,6 @@ class AeroDeskController(
         val resolvedTitle = title?.takeIf { it.isNotBlank() }
             ?: exePath?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: "Windows App"
-        val compactLandscape = viewportHeightDp < 520f
         _uiState.update { state ->
             val z = nextZIndex++
             val existing = state.windows.firstOrNull { it.kind == WindowKind.WINE_APP }
@@ -2337,18 +2402,21 @@ class AeroDeskController(
                     }
                 }
             } else {
-                val defaultW = (viewportWidthDp * 0.80f).coerceIn(360f, 760f)
-                val defaultH = (viewportHeightDp * 0.84f).coerceIn(260f, 500f)
+                val offset = (state.windows.size % 5) * 24f
+                val defaultW = (viewportWidthDp * 0.80f).coerceIn(360f, (viewportWidthDp - 24f).coerceAtLeast(360f))
+                val defaultH = (viewportHeightDp * 0.82f).coerceIn(240f, (viewportHeightDp - 24f).coerceAtLeast(240f))
+                val maxX = (viewportWidthDp - defaultW).coerceAtLeast(0f)
+                val maxY = (viewportHeightDp - defaultH).coerceAtLeast(0f)
                 state.windows + DesktopWindow(
                     id = "win-wine_app",
                     kind = WindowKind.WINE_APP,
                     title = resolvedTitle,
-                    xDp = 24f,
-                    yDp = 16f,
+                    xDp = (18f + offset).coerceIn(0f, maxX),
+                    yDp = (12f + offset * 0.75f).coerceIn(0f, maxY),
                     widthDp = defaultW,
                     heightDp = defaultH,
-                    maximized = compactLandscape,
-                    snapLayout = if (compactLandscape) SnapLayout.FULL else SnapLayout.NONE,
+                    maximized = false,
+                    snapLayout = SnapLayout.NONE,
                     zIndex = z,
                     wineExePath = exePath
                 )

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -164,6 +165,7 @@ fun AeroDeskShell(
                             val isMainBrowser = window.kind == WindowKind.BROWSER && window.standaloneWebApp == null
                             val isWineApp = window.kind == WindowKind.WINE_APP
                             var wineKeyboardOpen by remember(window.id) { mutableStateOf(false) }
+                            var wineLogOpen by remember(window.id) { mutableStateOf(false) }
                             WindowFrame(
                                 window = window,
                                 isFocused = window.id == focusedWindowId,
@@ -184,6 +186,23 @@ fun AeroDeskShell(
                                 },
                                 titleBarActions = if (isWineApp) {
                                     {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clickable { wineLogOpen = !wineLogOpen },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.BugReport,
+                                                contentDescription = "View Log",
+                                                tint = if (wineLogOpen) {
+                                                    com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette.current.amber
+                                                } else {
+                                                    com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette.current.textSecondary
+                                                },
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .size(28.dp)
@@ -222,6 +241,8 @@ fun AeroDeskShell(
                                         windowTitle = window.title,
                                         targetExePath = window.wineExePath,
                                         keyboardToolbarOpen = wineKeyboardOpen,
+                                        logOverlayOpen = wineLogOpen,
+                                        onDismissLogOverlay = { wineLogOpen = false },
                                         onCloseKeyboardToolbar = { wineKeyboardOpen = false }
                                     )
                                     WindowKind.NOTEPAD -> AeroNotepadScreen(

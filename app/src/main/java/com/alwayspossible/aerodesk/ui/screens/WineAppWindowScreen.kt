@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
@@ -69,6 +70,8 @@ fun WineAppWindowScreen(
     windowTitle: String,
     targetExePath: String?,
     keyboardToolbarOpen: Boolean,
+    logOverlayOpen: Boolean,
+    onDismissLogOverlay: () -> Unit,
     onCloseKeyboardToolbar: () -> Unit
 ) {
     val packState = state.packStates[WineBackend.PACK_ID] ?: PackInstallState.NOT_INSTALLED
@@ -84,6 +87,22 @@ fun WineAppWindowScreen(
     var altSticky by remember { mutableStateOf(false) }
     var shiftSticky by remember { mutableStateOf(false) }
     var autoLaunchedExe by remember(targetExePath) { mutableStateOf(false) }
+    var dismissedAutoError by remember { mutableStateOf(false) }
+
+    val wineErrorLines = remember(state.backendLogs) {
+        state.backendLogs.filter { line ->
+            (line.startsWith("[wine]") || line.startsWith("[wine-desktop]") ||
+                line.startsWith("[x11vnc]") || line.startsWith("[xvfb]")) &&
+                (line.contains("error", ignoreCase = true) ||
+                    line.contains("cannot execute", ignoreCase = true) ||
+                    line.contains("exec format", ignoreCase = true) ||
+                    line.contains("not found", ignoreCase = true) ||
+                    line.contains("missing", ignoreCase = true) ||
+                    line.contains("segmentation fault", ignoreCase = true) ||
+                    line.contains("failed", ignoreCase = true))
+        }
+    }
+    val showDiagnosticOverlay = logOverlayOpen || (isRunning && wineErrorLines.isNotEmpty() && !dismissedAutoError)
 
     LaunchedEffect(packState, targetExePath) {
         if (packState == PackInstallState.INSTALLED && !autoLaunchedExe) {
@@ -261,6 +280,84 @@ fun WineAppWindowScreen(
                                     text = "Reconnect",
                                     onClick = { rfbViewRef?.connect(endpoint.host, endpoint.port) }
                                 )
+                            }
+                        }
+                    }
+
+                    if (showDiagnosticOverlay) {
+                        val fileLogs = remember(logOverlayOpen, state.backendLogs.size) {
+                            controller.readWineDiagnosticLogs()
+                        }
+                        val lines = if (fileLogs.isNotEmpty()) fileLogs else state.backendLogs.takeLast(20)
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xF512141B),
+                            border = BorderStroke(1.dp, Color(0xFF4A5572)),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(10.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (wineErrorLines.isNotEmpty()) "Wine Diagnostics (Error Detected)" else "Wine Runtime Log",
+                                        color = if (wineErrorLines.isNotEmpty()) Color(0xFFFBBF24) else Color.White,
+                                        fontFamily = AeroSansFamily,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        AeroOutlinedButton(
+                                            text = "Retry",
+                                            onClick = {
+                                                dismissedAutoError = true
+                                                controller.launchBackend("wine-desktop", command = targetExePath)
+                                            }
+                                        )
+                                        AeroOutlinedButton(
+                                            text = "Dismiss",
+                                            onClick = {
+                                                dismissedAutoError = true
+                                                onDismissLogOverlay()
+                                            }
+                                        )
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(104.dp)
+                                        .background(Color(0xFF0A0B0F), RoundedCornerShape(4.dp))
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    if (lines.isEmpty()) {
+                                        Text(
+                                            text = "No log lines yet.",
+                                            color = Color(0xFF9CA3AF),
+                                            fontFamily = AeroMonoFamily,
+                                            fontSize = 9.5.sp
+                                        )
+                                    } else {
+                                        lines.forEach { l ->
+                                            Text(
+                                                text = l,
+                                                color = Color(0xFFE2E8F0),
+                                                fontFamily = AeroMonoFamily,
+                                                fontSize = 9.5.sp
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

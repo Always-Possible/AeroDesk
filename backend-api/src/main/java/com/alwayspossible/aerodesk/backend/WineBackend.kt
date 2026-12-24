@@ -38,6 +38,33 @@ class WineBackend(
     private val launchCancelled = AtomicBoolean(false)
     @Volatile
     private var activePackDir: File? = null
+    @Volatile
+    private var preferredWidth: Int = 1280
+    @Volatile
+    private var preferredHeight: Int = 640
+
+    fun updatePreferredResolution(width: Int, height: Int) {
+        preferredWidth = (((width.coerceIn(640, 1920)) + 4) / 8 * 8)
+        preferredHeight = (((height.coerceIn(480, 1080)) + 4) / 8 * 8)
+    }
+
+    fun readRecentLogs(): List<String> {
+        val packDir = activePackDir ?: packManager.getInstalledPackDir(context, PACK_ID) ?: return emptyList()
+        val out = mutableListOf<String>()
+        listOf(
+            "xvfb" to XVFB_LOG_FILE,
+            "x11vnc" to X11VNC_LOG_FILE,
+            "wine" to WINE_LOG_FILE
+        ).forEach { (tag, rel) ->
+            val f = File(packDir, rel.trimStart('/'))
+            if (f.exists() && f.length() > 0L) {
+                runCatching { f.readLines().takeLast(14) }.getOrNull()?.forEach { line ->
+                    out.add("[$tag] $line")
+                }
+            }
+        }
+        return out
+    }
 
     override fun supports(profile: DeviceProfile): Boolean {
         return profile.totalRamMb >= MIN_WINE_RAM_MB
@@ -254,6 +281,7 @@ class WineBackend(
                     "BOX64_NOBANNER=1 " +
                     "VK_ICD_FILENAMES=$TURNIP_ICD_PATH " +
                     "AERODESK_RAM_CAP_MB=${profile.ramCapMb} " +
+                    "AERODESK_FB_RES=${preferredWidth}x${preferredHeight}x24 " +
                     "sh -c 'nohup /opt/aerodesk/start-wine.sh$launchArg > $WINE_LOG_FILE 2>&1 < /dev/null & echo \$! > $PID_FILE'"
             )
         }
@@ -496,9 +524,9 @@ trap cleanup EXIT INT TERM
 if is_x11_live; then
   echo "[wine-desktop] reusing live X11 display :0"
 else
-  echo "[wine-desktop] clearing stale X0 lock/socket and starting Xvfb :0..."
+  echo "[wine-desktop] clearing stale X0 lock/socket and starting Xvfb :0 (${'$'}{AERODESK_FB_RES:-1280x640x24})..."
   rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
-  Xvfb :0 -screen 0 1280x720x24 -ac -nolisten tcp -noreset >/tmp/aerodesk-xvfb.log 2>&1 &
+  Xvfb :0 -screen 0 "${'$'}{AERODESK_FB_RES:-1280x640x24}" -ac -nolisten tcp -noreset >/tmp/aerodesk-xvfb.log 2>&1 &
   STARTED_PIDS+=("${'$'}!")
   for _ in ${'$'}(seq 1 40); do
     is_x11_live && break

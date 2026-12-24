@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,8 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -53,6 +52,9 @@ import androidx.compose.ui.window.Dialog
 import com.alwayspossible.aerodesk.state.AeroDeskController
 import com.alwayspossible.aerodesk.ui.components.AeroButton
 import com.alwayspossible.aerodesk.ui.components.AeroOutlinedButton
+import com.alwayspossible.aerodesk.ui.components.FluentMenuDivider
+import com.alwayspossible.aerodesk.ui.components.FluentMenuPanel
+import com.alwayspossible.aerodesk.ui.components.FluentMenuRow
 import com.alwayspossible.aerodesk.ui.theme.AeroMonoFamily
 import com.alwayspossible.aerodesk.ui.theme.AeroSansFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
@@ -253,134 +255,33 @@ fun AeroNotepadScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box {
-                Text(
-                    text = "File",
-                    color = palette.textPrimary,
-                    fontFamily = AeroSansFamily,
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable { fileMenuOpen = true }
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-                DropdownMenu(expanded = fileMenuOpen, onDismissRequest = { fileMenuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text("New Tab", fontSize = 12.sp) },
-                        onClick = {
-                            fileMenuOpen = false
-                            addNewBlankTab()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Open from Documents...", fontSize = 12.sp) },
-                        onClick = {
-                            fileMenuOpen = false
-                            openPickerFolder = "Documents"
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Open from Phone Storage (D:)...", fontSize = 12.sp) },
-                        onClick = {
-                            fileMenuOpen = false
-                            openPickerFolder = "D:"
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Save", fontSize = 12.sp) },
-                        onClick = {
-                            fileMenuOpen = false
-                            val existing = activeTab.targetFile
-                            if (existing != null) {
-                                saveTabTo(existing, activeTab.locationLabel)
-                            } else {
-                                saveAsOpen = true
-                            }
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Save As...", fontSize = 12.sp) },
-                        onClick = {
-                            fileMenuOpen = false
-                            saveAsOpen = true
-                        }
-                    )
-                }
-            }
+            Text(
+                text = "File",
+                color = palette.textPrimary,
+                fontFamily = AeroSansFamily,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable {
+                        editMenuOpen = false
+                        fileMenuOpen = !fileMenuOpen
+                    }
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            )
 
-            Box {
-                Text(
-                    text = "Edit",
-                    color = palette.textPrimary,
-                    fontFamily = AeroSansFamily,
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable { editMenuOpen = true }
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-                DropdownMenu(expanded = editMenuOpen, onDismissRequest = { editMenuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Undo", fontSize = 12.sp) },
-                        enabled = activeTab.undoHistory.isNotEmpty(),
-                        onClick = {
-                            editMenuOpen = false
-                            val prev = activeTab.undoHistory.lastOrNull() ?: return@DropdownMenuItem
-                            updateActive {
-                                it.copy(
-                                    content = prev,
-                                    isDirty = true,
-                                    undoHistory = it.undoHistory.dropLast(1)
-                                )
-                            }
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Copy All", fontSize = 12.sp) },
-                        onClick = {
-                            editMenuOpen = false
-                            clipboard.setText(AnnotatedString(activeTab.content))
-                            statusNotice = "Copied all text"
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Paste at End", fontSize = 12.sp) },
-                        onClick = {
-                            editMenuOpen = false
-                            val pasted = clipboard.getText()?.text ?: ""
-                            if (pasted.isNotEmpty()) {
-                                updateActive {
-                                    it.copy(
-                                        undoHistory = (it.undoHistory + it.content).takeLast(20),
-                                        content = it.content + pasted,
-                                        isDirty = true
-                                    )
-                                }
-                            }
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Clear Document", fontSize = 12.sp) },
-                        onClick = {
-                            editMenuOpen = false
-                            updateActive {
-                                it.copy(
-                                    undoHistory = (it.undoHistory + it.content).takeLast(20),
-                                    content = "",
-                                    isDirty = true
-                                )
-                            }
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Word Wrap: ${if (wordWrap) "ON" else "OFF"}", fontSize = 12.sp) },
-                        onClick = {
-                            editMenuOpen = false
-                            wordWrap = !wordWrap
-                        }
-                    )
-                }
-            }
+            Text(
+                text = "Edit",
+                color = palette.textPrimary,
+                fontFamily = AeroSansFamily,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable {
+                        fileMenuOpen = false
+                        editMenuOpen = !editMenuOpen
+                    }
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            )
 
             statusNotice?.let { msg ->
                 Text(
@@ -396,50 +297,153 @@ fun AeroNotepadScreen(
 
         HorizontalDivider(color = palette.border)
 
-        // Editor surface
+        // Editor surface + in-window File/Edit Fluent overlays
         val vScroll = rememberScrollState()
         val hScroll = rememberScrollState()
         val editorMod = Modifier
-            .weight(1f)
-            .fillMaxWidth()
+            .fillMaxSize()
             .verticalScroll(vScroll)
             .let { if (wordWrap) it else it.horizontalScroll(hScroll) }
             .padding(10.dp)
 
-        BasicTextField(
-            value = activeTab.content,
-            onValueChange = { next ->
-                updateActive {
-                    val pushUndo = it.content.length != next.length &&
-                        kotlin.math.abs(it.content.length - next.length) > 1 ||
-                        it.undoHistory.isEmpty()
-                    it.copy(
-                        content = next,
-                        isDirty = true,
-                        undoHistory = if (pushUndo) (it.undoHistory + it.content).takeLast(25) else it.undoHistory
-                    )
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            BasicTextField(
+                value = activeTab.content,
+                onValueChange = { next ->
+                    updateActive {
+                        val pushUndo = it.content.length != next.length &&
+                            kotlin.math.abs(it.content.length - next.length) > 1 ||
+                            it.undoHistory.isEmpty()
+                        it.copy(
+                            content = next,
+                            isDirty = true,
+                            undoHistory = if (pushUndo) (it.undoHistory + it.content).takeLast(25) else it.undoHistory
+                        )
+                    }
+                },
+                textStyle = TextStyle(
+                    color = palette.textPrimary,
+                    fontFamily = AeroMonoFamily,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp
+                ),
+                cursorBrush = SolidColor(palette.accent),
+                modifier = editorMod,
+                decorationBox = { inner ->
+                    if (activeTab.content.isEmpty()) {
+                        Text(
+                            text = "Type plain text here...",
+                            color = palette.textSecondary.copy(alpha = 0.65f),
+                            fontFamily = AeroMonoFamily,
+                            fontSize = 12.sp
+                        )
+                    }
+                    inner()
                 }
-            },
-            textStyle = TextStyle(
-                color = palette.textPrimary,
-                fontFamily = AeroMonoFamily,
-                fontSize = 12.sp,
-                lineHeight = 18.sp
-            ),
-            cursorBrush = SolidColor(palette.accent),
-            modifier = editorMod,
-            decorationBox = { inner ->
-                if (activeTab.content.isEmpty()) {
-                    Text(
-                        text = "Type plain text here...",
-                        color = palette.textSecondary.copy(alpha = 0.65f),
-                        fontFamily = AeroMonoFamily,
-                        fontSize = 12.sp
-                    )
+            )
+
+            if (fileMenuOpen || editMenuOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            fileMenuOpen = false
+                            editMenuOpen = false
+                        }
+                ) {
+                    if (fileMenuOpen) {
+                        FluentMenuPanel(
+                            width = 216.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = 6.dp, top = 2.dp)
+                        ) {
+                            FluentMenuRow("New Tab") {
+                                fileMenuOpen = false
+                                addNewBlankTab()
+                            }
+                            FluentMenuRow("Open from Documents...") {
+                                fileMenuOpen = false
+                                openPickerFolder = "Documents"
+                            }
+                            FluentMenuRow("Open from Phone Storage (D:)...") {
+                                fileMenuOpen = false
+                                openPickerFolder = "D:"
+                            }
+                            FluentMenuDivider()
+                            FluentMenuRow("Save") {
+                                fileMenuOpen = false
+                                val existing = activeTab.targetFile
+                                if (existing != null) {
+                                    saveTabTo(existing, activeTab.locationLabel)
+                                } else {
+                                    saveAsOpen = true
+                                }
+                            }
+                            FluentMenuRow("Save As...") {
+                                fileMenuOpen = false
+                                saveAsOpen = true
+                            }
+                        }
+                    } else if (editMenuOpen) {
+                        FluentMenuPanel(
+                            width = 186.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = 46.dp, top = 2.dp)
+                        ) {
+                            FluentMenuRow("Undo", enabled = activeTab.undoHistory.isNotEmpty()) {
+                                editMenuOpen = false
+                                val prev = activeTab.undoHistory.lastOrNull() ?: return@FluentMenuRow
+                                updateActive {
+                                    it.copy(
+                                        content = prev,
+                                        isDirty = true,
+                                        undoHistory = it.undoHistory.dropLast(1)
+                                    )
+                                }
+                            }
+                            FluentMenuRow("Copy All") {
+                                editMenuOpen = false
+                                clipboard.setText(AnnotatedString(activeTab.content))
+                                statusNotice = "Copied all text"
+                            }
+                            FluentMenuRow("Paste at End") {
+                                editMenuOpen = false
+                                val pasted = clipboard.getText()?.text ?: ""
+                                if (pasted.isNotEmpty()) {
+                                    updateActive {
+                                        it.copy(
+                                            undoHistory = (it.undoHistory + it.content).takeLast(20),
+                                            content = it.content + pasted,
+                                            isDirty = true
+                                        )
+                                    }
+                                }
+                            }
+                            FluentMenuDivider()
+                            FluentMenuRow("Clear Document") {
+                                editMenuOpen = false
+                                updateActive {
+                                    it.copy(
+                                        undoHistory = (it.undoHistory + it.content).takeLast(20),
+                                        content = "",
+                                        isDirty = true
+                                    )
+                                }
+                            }
+                            FluentMenuRow("Word Wrap", trailing = if (wordWrap) "ON" else "OFF") {
+                                editMenuOpen = false
+                                wordWrap = !wordWrap
+                            }
+                        }
+                    }
                 }
-                inner()
             }
-        )
+        }
 
         HorizontalDivider(color = palette.border)
 

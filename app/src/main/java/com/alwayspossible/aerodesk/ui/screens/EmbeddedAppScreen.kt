@@ -7,7 +7,9 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,8 +17,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,10 +35,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import com.alwayspossible.aerodesk.hostbridge.vd.VdEncoderKind
 import com.alwayspossible.aerodesk.hostbridge.vd.VirtualDisplaySession
 import com.alwayspossible.aerodesk.state.AeroDeskController
 import com.alwayspossible.aerodesk.ui.components.AeroOutlinedButton
+import com.alwayspossible.aerodesk.ui.components.FluentMenuDivider
+import com.alwayspossible.aerodesk.ui.components.FluentMenuPanel
+import com.alwayspossible.aerodesk.ui.components.FluentMenuRow
 import com.alwayspossible.aerodesk.ui.components.StatusPill
 import com.alwayspossible.aerodesk.ui.theme.AeroMonoFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
@@ -83,34 +87,10 @@ fun EmbeddedAppScreen(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box {
-                    AeroOutlinedButton(
-                        text = "Menu",
-                        onClick = { tipMenuOpen = true }
-                    )
-                    DropdownMenu(
-                        expanded = tipMenuOpen,
-                        onDismissRequest = { tipMenuOpen = false },
-                        containerColor = palette.flyoutBg
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Tip: In Chrome menu (⋮), enable 'Desktop site' for full PC tabs.",
-                                    fontSize = 11.sp
-                                )
-                            },
-                            onClick = { tipMenuOpen = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Pop Out (Fullscreen / Freeform)", fontSize = 12.sp) },
-                            onClick = {
-                                tipMenuOpen = false
-                                controller.launchAndroidAppDirect(sessionState.packageName)
-                            }
-                        )
-                    }
-                }
+                AeroOutlinedButton(
+                    text = "Menu",
+                    onClick = { tipMenuOpen = !tipMenuOpen }
+                )
                 AeroOutlinedButton(
                     text = "Pop Out",
                     onClick = { controller.launchAndroidAppDirect(sessionState.packageName) }
@@ -134,6 +114,31 @@ fun EmbeddedAppScreen(
                 },
             contentAlignment = Alignment.Center
         ) {
+            if (tipMenuOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(20f)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { tipMenuOpen = false }
+                ) {
+                    FluentMenuPanel(
+                        width = 230.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 4.dp, end = 6.dp)
+                    ) {
+                        FluentMenuRow("Tip: Enable 'Desktop site' in app ⋮") { tipMenuOpen = false }
+                        FluentMenuDivider()
+                        FluentMenuRow("Pop Out (Fullscreen / Freeform)") {
+                            tipMenuOpen = false
+                            controller.launchAndroidAppDirect(sessionState.packageName)
+                        }
+                    }
+                }
+            }
             if (sessionState.encoderKind == VdEncoderKind.JPEG_STREAM) {
                 val bmp = sessionState.jpegFrame
                 if (bmp != null) {

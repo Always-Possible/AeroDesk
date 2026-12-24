@@ -8,8 +8,10 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -916,6 +918,7 @@ private fun DriveCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WorkspaceEntriesView(
     state: AeroDeskUiState,
@@ -954,17 +957,26 @@ private fun WorkspaceEntriesView(
             items(items, key = { it.relativePath }) { entry ->
                 val selected = state.explorerSelectedRelPath == entry.relativePath
                 Surface(
-                    modifier = Modifier.clickable {
-                        if (selected) {
+                    modifier = Modifier.combinedClickable(
+                        onClick = {
+                            if (selected) {
+                                if (!entry.isDirectory && entry.name.endsWith(".exe", ignoreCase = true)) {
+                                    onExeOpen(entry)
+                                } else {
+                                    controller.openExplorerEntry(entry)
+                                }
+                            } else {
+                                controller.selectExplorerEntry(entry.relativePath)
+                            }
+                        },
+                        onDoubleClick = {
                             if (!entry.isDirectory && entry.name.endsWith(".exe", ignoreCase = true)) {
                                 onExeOpen(entry)
                             } else {
                                 controller.openExplorerEntry(entry)
                             }
-                        } else {
-                            controller.selectExplorerEntry(entry.relativePath)
                         }
-                    },
+                    ),
                     shape = RoundedCornerShape(6.dp),
                     color = if (selected) palette.accent.copy(alpha = 0.22f) else Color.Transparent,
                     border = if (selected) BorderStroke(1.dp, palette.accent) else null
@@ -1002,17 +1014,26 @@ private fun WorkspaceEntriesView(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(5.dp))
                         .background(if (selected) palette.accent.copy(alpha = 0.20f) else Color.Transparent)
-                        .clickable {
-                            if (selected) {
+                        .combinedClickable(
+                            onClick = {
+                                if (selected) {
+                                    if (!entry.isDirectory && entry.name.endsWith(".exe", ignoreCase = true)) {
+                                        onExeOpen(entry)
+                                    } else {
+                                        controller.openExplorerEntry(entry)
+                                    }
+                                } else {
+                                    controller.selectExplorerEntry(entry.relativePath)
+                                }
+                            },
+                            onDoubleClick = {
                                 if (!entry.isDirectory && entry.name.endsWith(".exe", ignoreCase = true)) {
                                     onExeOpen(entry)
                                 } else {
                                     controller.openExplorerEntry(entry)
                                 }
-                            } else {
-                                controller.selectExplorerEntry(entry.relativePath)
                             }
-                        }
+                        )
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically

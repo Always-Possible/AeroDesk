@@ -17,10 +17,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DisplaySettings
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -107,10 +116,10 @@ fun DesktopSurface(
             BuiltinDesktopShortcut("vscode", "VS Code", DesktopGlyph.VS_CODE) {
                 onOpenWindow(WindowKind.VS_CODE, null, null)
             },
-            BuiltinDesktopShortcut("notepad", "AeroNotepad", DesktopGlyph.NOTEPAD) {
+            BuiltinDesktopShortcut("notepad", "Notepad", DesktopGlyph.NOTEPAD) {
                 onOpenWindow(WindowKind.NOTEPAD, null, null)
             },
-            BuiltinDesktopShortcut("music", "AeroMusic", DesktopGlyph.MUSIC) {
+            BuiltinDesktopShortcut("music", "Music", DesktopGlyph.MUSIC) {
                 onOpenWindow(WindowKind.MUSIC, null, null)
             },
             BuiltinDesktopShortcut("recycle", "Recycle Bin", DesktopGlyph.RECYCLE_BIN) {
@@ -279,130 +288,92 @@ fun DesktopSurface(
             }
         }
 
-        // Desktop Right-Click / Long-Press Context Menu
-        Box(modifier = Modifier.padding(start = 16.dp, top = 16.dp)) {
-            DropdownMenu(
-                expanded = contextMenuExpanded,
-                onDismissRequest = { contextMenuExpanded = false },
-                offset = DpOffset(12.dp, 12.dp),
-                containerColor = palette.flyoutBg
+        // In-shell Desktop Right-Click / Long-Press Context Menu (zero OEM serif DropdownMenu)
+        if (contextMenuExpanded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { contextMenuExpanded = false }
             ) {
-                if (!viewSubmenu && !sortSubmenu && !newSubmenu) {
-                    DropdownMenuItem(
-                        text = { Text("View  ›", fontSize = 12.sp) },
-                        onClick = { viewSubmenu = true }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Sort by  ›", fontSize = 12.sp) },
-                        onClick = { sortSubmenu = true }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Refresh", fontSize = 12.sp) },
-                        onClick = {
+                FluentMenuPanel(
+                    width = 198.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 18.dp, top = 18.dp)
+                ) {
+                    if (!viewSubmenu && !sortSubmenu && !newSubmenu) {
+                        FluentMenuRow("View", Icons.Rounded.GridView, trailing = "›") { viewSubmenu = true }
+                        FluentMenuRow("Sort by", Icons.Rounded.Sort, trailing = "›") { sortSubmenu = true }
+                        FluentMenuRow("Refresh", Icons.Rounded.Refresh) {
                             onRefreshDesktop()
                             contextMenuExpanded = false
                         }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Paste", fontSize = 12.sp) },
-                        enabled = hasClipboard,
-                        onClick = {
+                        FluentMenuDivider()
+                        FluentMenuRow("Paste", Icons.Rounded.ContentPaste, enabled = hasClipboard) {
                             onPasteToDesktop()
                             contextMenuExpanded = false
                         }
-                    )
-                    HorizontalDivider(color = palette.border)
-                    DropdownMenuItem(
-                        text = { Text("New  ›", fontSize = 12.sp) },
-                        onClick = { newSubmenu = true }
-                    )
-                    HorizontalDivider(color = palette.border)
-                    DropdownMenuItem(
-                        text = { Text("Display settings", fontSize = 12.sp) },
-                        onClick = {
+                        FluentMenuRow("New", Icons.Rounded.Add, trailing = "›") { newSubmenu = true }
+                        FluentMenuDivider()
+                        FluentMenuRow("Display settings", Icons.Rounded.DisplaySettings) {
                             contextMenuExpanded = false
                             onOpenWindow(WindowKind.SETTINGS, null, SettingsCategory.SYSTEM)
                         }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Personalize", fontSize = 12.sp) },
-                        onClick = {
+                        FluentMenuRow("Personalize", Icons.Rounded.Palette) {
                             contextMenuExpanded = false
                             onOpenWindow(WindowKind.SETTINGS, null, SettingsCategory.PERSONALIZATION)
                         }
-                    )
-                } else if (newSubmenu) {
-                    DropdownMenuItem(
-                        text = { Text("‹ Back", fontSize = 12.sp) },
-                        onClick = { newSubmenu = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Folder", fontSize = 12.sp) },
-                        onClick = {
+                    } else if (newSubmenu) {
+                        FluentMenuRow("Back", Icons.Rounded.ArrowBack) { newSubmenu = false }
+                        FluentMenuDivider()
+                        FluentMenuRow("Folder", Icons.Rounded.CreateNewFolder) {
                             contextMenuExpanded = false
                             newSubmenu = false
                             showNewFolderDialog = true
                         }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Text Document", fontSize = 12.sp) },
-                        onClick = {
+                        FluentMenuRow("Text Document", Icons.Rounded.Description) {
                             contextMenuExpanded = false
                             newSubmenu = false
                             onCreateDesktopTextDoc()
                         }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Web App", fontSize = 12.sp) },
-                        onClick = {
+                        FluentMenuRow("Web App", Icons.Rounded.Language) {
                             contextMenuExpanded = false
                             newSubmenu = false
                             onOpenWebAppInstaller()
                         }
-                    )
-                } else if (viewSubmenu) {
-                    DropdownMenuItem(
-                        text = { Text("‹ Back", fontSize = 12.sp) },
-                        onClick = { viewSubmenu = false }
-                    )
-                    DesktopIconSize.entries.forEach { sizeOption ->
-                        val mark = if (personalization.desktopIconSize == sizeOption) "● " else "   "
-                        DropdownMenuItem(
-                            text = { Text("$mark${sizeOption.label}", fontSize = 12.sp) },
-                            onClick = {
+                    } else if (viewSubmenu) {
+                        FluentMenuRow("Back", Icons.Rounded.ArrowBack) { viewSubmenu = false }
+                        FluentMenuDivider()
+                        DesktopIconSize.entries.forEach { sizeOption ->
+                            val mark = if (personalization.desktopIconSize == sizeOption) "●" else null
+                            FluentMenuRow(sizeOption.label, trailing = mark) {
                                 onChangeIconSize(sizeOption)
                                 contextMenuExpanded = false
                             }
-                        )
-                    }
-                    HorizontalDivider(color = palette.border)
-                    val iconsCheck = if (personalization.showDesktopIcons) "✓ " else "   "
-                    DropdownMenuItem(
-                        text = { Text("${iconsCheck}Show desktop icons", fontSize = 12.sp) },
-                        onClick = {
+                        }
+                        FluentMenuDivider()
+                        FluentMenuRow(
+                            label = "Show desktop icons",
+                            trailing = if (personalization.showDesktopIcons) "✓" else null
+                        ) {
                             onToggleShowIcons(!personalization.showDesktopIcons)
                             contextMenuExpanded = false
                         }
-                    )
-                } else {
-                    DropdownMenuItem(
-                        text = { Text("‹ Back", fontSize = 12.sp) },
-                        onClick = { sortSubmenu = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Name", fontSize = 12.sp) },
-                        onClick = {
+                    } else {
+                        FluentMenuRow("Back", Icons.Rounded.ArrowBack) { sortSubmenu = false }
+                        FluentMenuDivider()
+                        FluentMenuRow("Name") {
                             onSortDesktop(DesktopSortMode.NAME)
                             contextMenuExpanded = false
                         }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Item type", fontSize = 12.sp) },
-                        onClick = {
+                        FluentMenuRow("Item type") {
                             onSortDesktop(DesktopSortMode.TYPE)
                             contextMenuExpanded = false
                         }
-                    )
+                    }
                 }
             }
         }

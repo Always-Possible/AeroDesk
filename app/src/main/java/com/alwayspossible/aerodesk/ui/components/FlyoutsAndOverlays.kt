@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Close
@@ -44,8 +46,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -62,6 +62,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -260,19 +261,22 @@ fun StartMenuOverlay(
                             )
                         }
                     }
-                    DropdownMenu(
-                        expanded = filterDropdownOpen,
-                        onDismissRequest = { filterDropdownOpen = false },
-                        containerColor = palette.flyoutBg
-                    ) {
-                        StartMenuFilter.entries.forEach { f ->
-                            DropdownMenuItem(
-                                text = { Text(f.label, fontSize = 12.sp) },
-                                onClick = {
+                    if (filterDropdownOpen) {
+                        FluentMenuPanel(
+                            width = 148.dp,
+                            modifier = Modifier
+                                .padding(top = 28.dp)
+                                .zIndex(20f)
+                        ) {
+                            StartMenuFilter.entries.forEach { f ->
+                                FluentMenuRow(
+                                    label = f.label,
+                                    trailing = if (state.startMenuFilter == f) "●" else null
+                                ) {
                                     filterDropdownOpen = false
                                     onSelectFilter(f)
                                 }
-                            )
+                            }
                         }
                     }
                 }
@@ -685,26 +689,19 @@ fun StartMenuOverlay(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    DropdownMenu(
-                        expanded = state.startPowerMenuOpen,
-                        onDismissRequest = onTogglePowerMenu,
-                        containerColor = palette.flyoutBg
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Lock Screen", fontSize = 12.sp) },
-                            leadingIcon = { Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(16.dp)) },
-                            onClick = onLock
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Restart Shell", fontSize = 12.sp) },
-                            leadingIcon = { Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp)) },
-                            onClick = onRestartShell
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Exit AeroDesk", fontSize = 12.sp) },
-                            leadingIcon = { Icon(Icons.Rounded.PowerSettingsNew, null, modifier = Modifier.size(16.dp)) },
-                            onClick = onExit
-                        )
+                    if (state.startPowerMenuOpen) {
+                        FluentMenuPanel(
+                            width = 160.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(y = (-96).dp)
+                                .zIndex(20f)
+                        ) {
+                            FluentMenuRow("Lock Screen", Icons.Rounded.Lock) { onLock() }
+                            FluentMenuRow("Restart Shell", Icons.Rounded.Refresh) { onRestartShell() }
+                            FluentMenuDivider()
+                            FluentMenuRow("Exit AeroDesk", Icons.Rounded.PowerSettingsNew, tint = palette.red) { onExit() }
+                        }
                     }
                 }
             }
@@ -775,32 +772,19 @@ private fun AndroidAppGridTile(
             )
         }
 
-        DropdownMenu(
-            expanded = menuOpen,
-            onDismissRequest = { menuOpen = false },
-            containerColor = palette.flyoutBg
-        ) {
-            DropdownMenuItem(
-                text = { Text("Open", fontSize = 12.sp) },
-                onClick = {
-                    menuOpen = false
-                    onLaunch()
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("App info", fontSize = 12.sp) },
-                onClick = {
-                    menuOpen = false
-                    onAppInfo()
-                }
-            )
-            DropdownMenuItem(
-                text = { Text(if (isPinned) "Unpin from Start" else "Pin to Start", fontSize = 12.sp) },
-                onClick = {
-                    menuOpen = false
-                    onTogglePin()
-                }
-            )
+        if (menuOpen) {
+            FluentMenuPanel(
+                width = 138.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(20f)
+            ) {
+                FluentMenuRow("Open") { menuOpen = false; onLaunch() }
+                FluentMenuRow("App info") { menuOpen = false; onAppInfo() }
+                FluentMenuRow(if (isPinned) "Unpin" else "Pin to Start") { menuOpen = false; onTogglePin() }
+                FluentMenuDivider()
+                FluentMenuRow("Close") { menuOpen = false }
+            }
         }
     }
 }
@@ -865,23 +849,19 @@ private fun AndroidAppListRow(
             Text("Android", color = palette.green, fontSize = 10.sp)
         }
 
-        DropdownMenu(
-            expanded = menuOpen,
-            onDismissRequest = { menuOpen = false },
-            containerColor = palette.flyoutBg
-        ) {
-            DropdownMenuItem(
-                text = { Text("Open", fontSize = 12.sp) },
-                onClick = { menuOpen = false; onLaunch() }
-            )
-            DropdownMenuItem(
-                text = { Text("App info", fontSize = 12.sp) },
-                onClick = { menuOpen = false; onAppInfo() }
-            )
-            DropdownMenuItem(
-                text = { Text(if (isPinned) "Unpin from Start" else "Pin to Start", fontSize = 12.sp) },
-                onClick = { menuOpen = false; onTogglePin() }
-            )
+        if (menuOpen) {
+            FluentMenuPanel(
+                width = 152.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .zIndex(20f)
+            ) {
+                FluentMenuRow("Open") { menuOpen = false; onLaunch() }
+                FluentMenuRow("App info") { menuOpen = false; onAppInfo() }
+                FluentMenuRow(if (isPinned) "Unpin from Start" else "Pin to Start") { menuOpen = false; onTogglePin() }
+                FluentMenuDivider()
+                FluentMenuRow("Close") { menuOpen = false }
+            }
         }
     }
 }
