@@ -10,6 +10,7 @@ import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -81,7 +82,9 @@ data class BrowserTab(
     val canGoForward: Boolean = false,
     val favicon: ImageBitmap? = null,
     val errorReason: String? = null,
-    val failedUrl: String? = null
+    val failedUrl: String? = null,
+    val isRendererCrashed: Boolean = false,
+    val webViewGeneration: Int = 0
 )
 
 data class BrowserUiState(
@@ -94,6 +97,7 @@ data class BrowserUiState(
     val showBookmarksBar: Boolean = true,
     val focusMode: Boolean = false,
     val forceDarkPages: Boolean = false,
+    val menuOpen: Boolean = false,
     val findBarOpen: Boolean = false,
     val findQuery: String = "",
     val findActiveMatch: Int = 0,
@@ -105,7 +109,7 @@ data class BrowserUiState(
         get() = tabs.getOrNull(activeTabIndex) ?: tabs.firstOrNull()
 }
 
-const val DEFAULT_DESKTOP_ZOOM = 80
+const val DEFAULT_DESKTOP_ZOOM = 100
 val BROWSER_ZOOM_PRESETS = listOf(50, 67, 75, 80, 90, 100, 110, 125, 150)
 
 private const val DESKTOP_USER_AGENT =
@@ -138,6 +142,7 @@ class BrowserController(
     private val phoneStorage: PhoneStorageManager,
     private val isNetworkOffline: () -> Boolean,
     private val getNetworkLabel: () -> String,
+    private val isDarkTheme: () -> Boolean = { true },
     private val onRefreshExplorer: () -> Unit
 ) {
     private val appContext = context.applicationContext
@@ -187,13 +192,68 @@ class BrowserController(
         }
     }
 
+    fun syncThemeBackground(isDark: Boolean) {
+        val bg = if (isDark) WEBVIEW_DARK_BG else WEBVIEW_LIGHT_BG
+        webViews.values.forEach { wv ->
+            runCatching { wv.setBackgroundColor(bg) }
+        }
+    }
+
+    fun setMenuOpen(open: Boolean) {
+        _state.update { it.copy(menuOpen = open) }
+    }
+
+    fun handleBackPress(): Boolean {
+        val ui = _state.value
+        if (ui.customFullscreenView != null) {
+            exitFullscreenVideo()
+            return true
+        }
+        if (ui.menuOpen) {
+            setMenuOpen(false)
+            return true
+        }
+        if (ui.findBarOpen) {
+            setFindBarOpen(false)
+            return true
+        }
+        val active = ui.activeTab ?: return false
+        val wv = webViews[active.id]
+        if (wv != null && wv.canGoBack()) {
+            wv.goBack()
+            return true
+        }
+        return false
+    }
+
+    fun reloadTabAfterCrash() {
+        val tab = _state.value.activeTab ?: return
+        val targetUrl = tab.failedUrl ?: tab.url
+        webViews.remove(tab.id)?.let { old ->
+            runCatching {
+                (old.parent as? ViewGroup)?.removeView(old)
+                old.destroy()
+            }
+        }
+        updateTab(tab.id) {
+            it.copy(
+                isRendererCrashed = false,
+                webViewGeneration = it.webViewGeneration + 1,
+                errorReason = null,
+                failedUrl = null,
+                isLoading = true,
+                url = targetUrl
+            )
+        }
+    }
+
     fun openNewTab(
         url: String = "",
         title: String = "New Tab",
         isNewTabPage: Boolean = url.isBlank(),
         isPrivate: Boolean = false,
-        desktopSite: Boolean = true,
-        zoomPercent: Int = if (desktopSite) DEFAULT_DESKTOP_ZOOM else 100
+        desktopSite: Boolean = !isLocalHostUrl(url),
+        zoomPercent: Int = 100
     ): BrowserTab {
         val id = "tab-${System.currentTimeMillis()}-${_state.value.tabs.size}"
         val cleanUrl = if (isNewTabPage) "" else normalizeUrl(url)
@@ -215,30 +275,35 @@ class BrowserController(
 
     fun openUrl(
         rawUrl: String,
-        desktopSite: Boolean = true,
-        zoomPercent: Int = DEFAULT_DESKTOP_ZOOM,
+        desktopSite: Boolean? = null,
+        zoomPercent: Int = 100,
         collapseBookmarksIfLocal: Boolean = true
     ) {
         val normalized = normalizeUrl(rawUrl)
+        val isLocal = isLocalHostUrl(normalized)
+        val resolvedDesktop = desktopSite ?: !isLocal
+        val resolvedZoom = if (isLocal) 100 else zoomPercent
         val existingIdx = _state.value.tabs.indexOfFirst { !it.isNewTabPage && it.url == normalized }
         if (existingIdx >= 0) {
             val tab = _state.value.tabs[existingIdx]
             updateTab(tab.id) {
                 it.copy(
-                    desktopSite = desktopSite,
-                    zoomPercent = zoomPercent,
+                    desktopSite = resolvedDesktop,
+                    zoomPercent = resolvedZoom,
                     errorReason = null,
-                    failedUrl = null
+                    failedUrl = null,
+                    isRendererCrashed = false
                 )
             }
             _state.update { s ->
                 s.copy(
                     activeTabIndex = existingIdx,
-                    showBookmarksBar = if (collapseBookmarksIfLocal && isLocalHostUrl(normalized)) false else s.showBookmarksBar
+                    menuOpen = false,
+                    showBookmarksBar = if (collapseBookmarksIfLocal && isLocal) false else s.showBookmarksBar
                 )
             }
             webViews[tab.id]?.let { wv ->
-                applyDesktopAndZoom(wv, desktopSite, zoomPercent, _state.value.forceDarkPages)
+                applyDesktopAndZoom(wv, resolvedDesktop, resolvedZoom, _state.value.forceDarkPages)
                 wv.loadUrl(normalized)
             }
         } else {
@@ -253,18 +318,19 @@ class BrowserController(
                         title = label,
                         url = normalized,
                         isNewTabPage = false,
-                        desktopSite = desktopSite,
-                        zoomPercent = zoomPercent,
+                        desktopSite = resolvedDesktop,
+                        zoomPercent = resolvedZoom,
                         errorReason = null,
                         failedUrl = null,
+                        isRendererCrashed = false,
                         isLoading = true
                     )
                 }
-                if (collapseBookmarksIfLocal && isLocalHostUrl(normalized)) {
-                    _state.update { it.copy(showBookmarksBar = false) }
+                if (collapseBookmarksIfLocal && isLocal) {
+                    _state.update { it.copy(showBookmarksBar = false, menuOpen = false) }
                 }
                 webViews[active.id]?.let { wv ->
-                    applyDesktopAndZoom(wv, desktopSite, zoomPercent, _state.value.forceDarkPages)
+                    applyDesktopAndZoom(wv, resolvedDesktop, resolvedZoom, _state.value.forceDarkPages)
                     wv.loadUrl(normalized)
                 }
             } else {
@@ -272,11 +338,11 @@ class BrowserController(
                     url = normalized,
                     title = label,
                     isNewTabPage = false,
-                    desktopSite = desktopSite,
-                    zoomPercent = zoomPercent
+                    desktopSite = resolvedDesktop,
+                    zoomPercent = resolvedZoom
                 )
-                if (collapseBookmarksIfLocal && isLocalHostUrl(normalized)) {
-                    _state.update { it.copy(showBookmarksBar = false) }
+                if (collapseBookmarksIfLocal && isLocal) {
+                    _state.update { it.copy(showBookmarksBar = false, menuOpen = false) }
                 }
             }
         }
@@ -318,16 +384,29 @@ class BrowserController(
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return
         val target = normalizeUrl(trimmed)
+        val isLocal = isLocalHostUrl(target)
+        val wasCrashed = tab.isRendererCrashed
         updateTab(tab.id) {
             it.copy(
                 url = target,
                 isNewTabPage = false,
                 isLoading = true,
                 errorReason = null,
-                failedUrl = null
+                failedUrl = null,
+                isRendererCrashed = false,
+                webViewGeneration = if (wasCrashed) it.webViewGeneration + 1 else it.webViewGeneration,
+                desktopSite = if (isLocal) false else it.desktopSite,
+                zoomPercent = if (isLocal) 100 else it.zoomPercent
             )
         }
-        webViews[tab.id]?.loadUrl(target)
+        if (!wasCrashed) {
+            webViews[tab.id]?.let { wv ->
+                if (isLocal) {
+                    applyDesktopAndZoom(wv, false, 100, _state.value.forceDarkPages)
+                }
+                wv.loadUrl(target)
+            }
+        }
     }
 
     fun goBack() {
@@ -346,6 +425,10 @@ class BrowserController(
 
     fun reloadOrStop() {
         val tab = _state.value.activeTab ?: return
+        if (tab.isRendererCrashed) {
+            reloadTabAfterCrash()
+            return
+        }
         val wv = webViews[tab.id] ?: return
         if (tab.isLoading) {
             wv.stopLoading()
@@ -556,6 +639,7 @@ class BrowserController(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            setBackgroundColor(if (isDarkTheme()) WEBVIEW_DARK_BG else WEBVIEW_LIGHT_BG)
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             isNestedScrollingEnabled = true
@@ -605,6 +689,29 @@ class BrowserController(
                             favicon = favicon?.asImageBitmap() ?: it.favicon
                         )
                     }
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?
+                ): Boolean {
+                    val crashedUrl = view?.url
+                        ?: _state.value.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+                    webViews.remove(tabId)?.let { crashed ->
+                        runCatching {
+                            (crashed.parent as? ViewGroup)?.removeView(crashed)
+                            crashed.destroy()
+                        }
+                    }
+                    updateTab(tabId) {
+                        it.copy(
+                            isLoading = false,
+                            isRendererCrashed = true,
+                            failedUrl = crashedUrl,
+                            errorReason = "Tab renderer restarted — Tap Reload"
+                        )
+                    }
+                    return true
                 }
 
                 override fun onReceivedError(
@@ -733,20 +840,18 @@ class BrowserController(
             setSupportZoom(true)
             textZoom = zoomPercent.coerceIn(50, 150)
         }
-        webView.setInitialScale(zoomPercent.coerceIn(50, 150))
+        // Always keep native 100% full-bleed viewport so 100vw x 100vh apps never shrink
+        webView.setInitialScale(0)
         applyForceDark(webView, forceDark, webView.url.orEmpty())
     }
 
     private fun applyZoomOnly(webView: WebView, zoomPercent: Int) {
         val clamped = zoomPercent.coerceIn(50, 150)
         webView.settings.textZoom = clamped
-        val js = if (clamped == 100) {
-            "(function(){try{document.documentElement.style.zoom='';if(document.body)document.body.style.zoom='';}catch(e){}})();"
-        } else {
-            val pct = "${clamped}%"
-            "(function(){try{document.documentElement.style.zoom='$pct';if(document.body)document.body.style.zoom='$pct';}catch(e){}})();"
-        }
-        runCatching { webView.evaluateJavascript(js, null) }
+        webView.setInitialScale(0)
+        // Clear any leftover CSS zoom so html/body always remain 100% full-bleed
+        val clearJs = "(function(){try{document.documentElement.style.zoom='';if(document.body)document.body.style.zoom='';}catch(e){}})();"
+        runCatching { webView.evaluateJavascript(clearJs, null) }
     }
 
     private fun applyForceDark(webView: WebView, enabled: Boolean, url: String) {
@@ -948,5 +1053,7 @@ class BrowserController(
         private const val KEY_HISTORY = "history_json"
         private const val KEY_SHOW_BOOKMARKS = "show_bookmarks_bar"
         private const val KEY_FORCE_DARK = "force_dark_pages"
+        private const val WEBVIEW_DARK_BG = 0xFF14151B.toInt()
+        private const val WEBVIEW_LIGHT_BG = 0xFFF3F4F7.toInt()
     }
 }

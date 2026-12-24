@@ -316,6 +316,7 @@ class AeroDeskController(
         phoneStorage = phoneStorage,
         isNetworkOffline = { _uiState.value.networkStatus.transport == NetworkTransport.OFFLINE },
         getNetworkLabel = { _uiState.value.networkStatus.label },
+        isDarkTheme = { _uiState.value.personalization.themeMode != ThemeMode.LIGHT },
         onRefreshExplorer = { refreshExplorer() }
     )
     private val androidAppsRepo = AndroidAppRepository(appContext)
@@ -1110,10 +1111,11 @@ class AeroDeskController(
     }
 
     fun openUrlInBrowser(url: String) {
+        val isLocal = browserController.isLocalHostUrl(url)
         browserController.openUrl(
             rawUrl = url,
-            desktopSite = true,
-            zoomPercent = 80,
+            desktopSite = !isLocal,
+            zoomPercent = 100,
             collapseBookmarksIfLocal = true
         )
         openWindow(WindowKind.BROWSER)
@@ -2213,10 +2215,47 @@ class AeroDeskController(
         }
     }
 
+    fun handleSystemBack(): Boolean {
+        val s = _uiState.value
+        if (s.webAppInstallerOpen || s.explorerPropertiesOpen || s.explorerPreviewFileTitle != null) {
+            _uiState.update {
+                it.copy(
+                    webAppInstallerOpen = false,
+                    explorerPropertiesOpen = false,
+                    explorerPreviewFileTitle = null,
+                    explorerPreviewFileContent = null
+                )
+            }
+            return true
+        }
+        if (s.startMenuOpen || s.startPowerMenuOpen || s.quickSettingsOpen ||
+            s.calendarFlyoutOpen || s.hiddenTrayOpen || s.taskViewOpen
+        ) {
+            dismissOverlays()
+            return true
+        }
+        val focused = s.windows.filterNot { it.minimized }.maxByOrNull { it.zIndex }
+        if (focused?.kind == WindowKind.BROWSER && focused.standaloneWebApp == null) {
+            if (browserController.handleBackPress()) return true
+        }
+        return false
+    }
+
     fun stopBackend(backendId: String) {
         val backend = backends.firstOrNull { it.id == backendId } ?: return
         scope.launch {
             backend.stop()
+            _uiState.update { state ->
+                state.copy(
+                    backendCards = state.backendCards.map { card ->
+                        if (card.backend.id == backendId) {
+                            card.copy(running = false, lastLaunchMessage = null)
+                        } else {
+                            card
+                        }
+                    }
+                )
+            }
             appendBackendLog("Stopped ${backend.displayName}.")
             refreshBackendCardsOnly()
         }

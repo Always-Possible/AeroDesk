@@ -55,7 +55,10 @@ class MainActivity : ComponentActivity() {
             }
 
             AeroDeskTheme(personalization = p) {
-                AeroDeskShell(controller = controller)
+                AeroDeskShell(
+                    controller = controller,
+                    onMinimizeToBackground = { moveTaskToBack(true) }
+                )
             }
         }
     }
