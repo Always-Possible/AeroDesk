@@ -120,7 +120,9 @@ private val DEFAULT_BOOKMARKS = listOf(
 @Composable
 fun AeroBrowserScreen(
     controller: AeroDeskController,
-    standaloneWebApp: WebAppShortcut? = null
+    standaloneWebApp: WebAppShortcut? = null,
+    pendingOpenUrl: String? = null,
+    onPendingUrlConsumed: () -> Unit = {}
 ) {
     val palette = LocalAeroPalette.current
     val state by controller.uiState.collectAsState()
@@ -158,6 +160,30 @@ fun AeroBrowserScreen(
 
     LaunchedEffect(activeTab.id, activeTab.url) {
         addressInput = activeTab.url
+    }
+
+    LaunchedEffect(pendingOpenUrl) {
+        if (!isStandalone && !pendingOpenUrl.isNullOrBlank()) {
+            val existingIdx = tabs.indexOfFirst { it.url == pendingOpenUrl }
+            if (existingIdx >= 0) {
+                activeTabIndex = existingIdx
+                tabs[existingIdx] = tabs[existingIdx].copy(desktopSite = true, errorReason = null)
+                webViews[tabs[existingIdx].id]?.loadUrl(pendingOpenUrl)
+            } else {
+                val nextId = "tab-${System.currentTimeMillis()}-${tabs.size}"
+                val title = if (pendingOpenUrl.contains("127.0.0.1:8443")) "code-server" else pendingOpenUrl
+                tabs.add(
+                    BrowserTabState(
+                        id = nextId,
+                        title = title,
+                        url = pendingOpenUrl,
+                        desktopSite = true
+                    )
+                )
+                activeTabIndex = tabs.lastIndex
+            }
+            onPendingUrlConsumed()
+        }
     }
 
     fun updateTab(id: String, transform: (BrowserTabState) -> BrowserTabState) {

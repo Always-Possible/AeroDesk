@@ -191,18 +191,31 @@ fun AppsAndRuntimesScreen(
                     Text(card.lastLaunchMessage, color = palette.amber, fontSize = 11.sp)
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     AeroOutlinedButton(
                         text = "Refresh Env",
                         onClick = { controller.prepareBackend(card.backend.id) }
                     )
                     AeroButton(
-                        text = "Launch Slot",
+                        text = if (card.backend.id == "linux-dev") "Launch code-server" else "Launch Slot",
                         onClick = { controller.launchBackend(card.backend.id) }
                     )
+                    if (card.running && card.backend.id == "linux-dev") {
+                        AeroOutlinedButton(
+                            text = "Open in AeroBrowser",
+                            onClick = { controller.openUrlInBrowser("http://127.0.0.1:8443") }
+                        )
+                        AeroOutlinedButton(
+                            text = "External Browser",
+                            onClick = { controller.openUrlExternal("http://127.0.0.1:8443") }
+                        )
+                    }
                     if (card.running) {
                         AeroOutlinedButton(
-                            text = "Stop",
+                            text = "Stop Server",
                             textColor = palette.red,
                             onClick = { controller.stopBackend(card.backend.id) }
                         )
@@ -290,7 +303,13 @@ fun AppsAndRuntimesScreen(
                     }
 
                     KeyValueRow("Pack ID", pack.id, monospaceValue = true)
+                    if (pack.version.isNotBlank()) {
+                        KeyValueRow("Version", pack.version, monospaceValue = true)
+                    }
                     KeyValueRow("Min RAM", StorageFormatter.formatMb(pack.minRamMb))
+                    if (pack.minFreeSpaceMb > 0L) {
+                        KeyValueRow("Min Free Space", StorageFormatter.formatMb(pack.minFreeSpaceMb))
+                    }
                     KeyValueRow("SHA-256", pack.sha256, monospaceValue = true, valueColor = if (isPlaceholder) palette.amber else palette.textPrimary)
                     KeyValueRow("Licenses", pack.licenses.joinToString(", "))
 
@@ -298,9 +317,12 @@ fun AppsAndRuntimesScreen(
                         val ratio = if (progress.totalBytes > 0L) {
                             (progress.bytesRead.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f)
                         } else 0.5f
+                        val pct = if (progress.totalBytes > 0L) "${(ratio * 100).toInt()}%" else ""
+                        val totalText = if (progress.totalBytes > 0L) " / ${StorageFormatter.formatBytes(progress.totalBytes)}" else ""
                         Text(
-                            text = "${progress.phase}: ${StorageFormatter.formatBytes(progress.bytesRead)}" +
-                                if (progress.bytesPerSec > 0L) " (${StorageFormatter.formatBytes(progress.bytesPerSec)}/s)" else "",
+                            text = "${progress.phase}: ${StorageFormatter.formatBytes(progress.bytesRead)}$totalText" +
+                                (if (pct.isNotEmpty()) " ($pct)" else "") +
+                                if (progress.bytesPerSec > 0L) " · ${StorageFormatter.formatBytes(progress.bytesPerSec)}/s" else "",
                             color = palette.accent,
                             fontSize = 10.sp
                         )

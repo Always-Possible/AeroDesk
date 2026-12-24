@@ -14,7 +14,8 @@ data class BackendPrepareResult(
 data class BackendLaunchResult(
     val launched: Boolean,
     val message: String,
-    val sessionId: String? = null
+    val sessionId: String? = null,
+    val serviceUrl: String? = null
 )
 
 interface RuntimeBackend {

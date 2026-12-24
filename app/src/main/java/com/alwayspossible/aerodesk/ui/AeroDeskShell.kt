@@ -131,7 +131,9 @@ fun AeroDeskShell(controller: AeroDeskController) {
                                     WindowKind.EXPLORER -> FileExplorerScreen(state = state, controller = controller)
                                     WindowKind.BROWSER -> AeroBrowserScreen(
                                         controller = controller,
-                                        standaloneWebApp = window.standaloneWebApp
+                                        standaloneWebApp = window.standaloneWebApp,
+                                        pendingOpenUrl = if (window.standaloneWebApp == null) state.pendingBrowserUrl else null,
+                                        onPendingUrlConsumed = { controller.clearPendingBrowserUrl() }
                                     )
                                     WindowKind.NOTEPAD -> AeroNotepadScreen(
                                         controller = controller,

@@ -2,12 +2,32 @@
   "schema": "1.0",
   "packs": [
     {
+      "id": "pack-linux-dev-arm64",
+      "name": "Linux Dev ARM64 Rootfs (code-server + Toolchain)",
+      "version": "packs-v0.1.0",
+      "url": "https://github.com/Always-Possible/AeroDesk-Packs/releases/download/packs-v0.1.0/aerodesk-linux-dev-arm64-packs-v0.1.0.tar.gz",
+      "sha256": "708aa96c21f416d47c6ad50d1aeb6de6a45d3a201ecdd06524bb43a03bd8ddcf",
+      "sizeBytes": 418744537,
+      "minRamMb": 3072,
+      "approxSizeMb": 400,
+      "minFreeSpaceMb": 900,
+      "licenses": [
+        "Debian Bookworm Slim (DFSG/GPL/MIT/BSD)",
+        "code-server v4.151.0 (MIT)",
+        "Python 3 (PSF)",
+        "LLVM/Clang (Apache-2.0 WITH LLVM-exception)",
+        "Git (GPL-2.0-only)"
+      ]
+    },
+    {
       "id": "pack-adreno-turnip-arm64",
-      "name": "Adreno Turnip + Wine ARM64 Runtime Pack",
-      "url": "https://github.com/alwayspossible0-pixal/AeroDesk/releases/download/runtime-m2-placeholder/pack-adreno-turnip-arm64.tar.zst",
+      "name": "Adreno Turnip + Wine ARM64 Runtime Pack (Planned)",
+      "version": "runtime-m2-placeholder",
+      "url": "https://github.com/Always-Possible/AeroDesk-Packs/releases/download/runtime-m2-placeholder/pack-adreno-turnip-arm64.tar.zst",
       "sha256": "PLACEHOLDER_MILESTONE_2",
       "minRamMb": 6500,
       "approxSizeMb": 680,
+      "minFreeSpaceMb": 1600,
       "licenses": [
         "Mesa-Turnip (MIT)",
         "Wine (LGPL-2.1-or-later)",
@@ -17,11 +37,13 @@
     },
     {
       "id": "pack-mali-vortek-bcn-arm64",
-      "name": "Mali/Immortalis Vortek + bcn_layer + Wine ARM64 Pack",
-      "url": "https://github.com/alwayspossible0-pixal/AeroDesk/releases/download/runtime-m2-placeholder/pack-mali-vortek-bcn-arm64.tar.zst",
+      "name": "Mali/Immortalis Vortek + bcn_layer + Wine ARM64 Pack (Planned)",
+      "version": "runtime-m2-placeholder",
+      "url": "https://github.com/Always-Possible/AeroDesk-Packs/releases/download/runtime-m2-placeholder/pack-mali-vortek-bcn-arm64.tar.zst",
       "sha256": "PLACEHOLDER_MILESTONE_2",
       "minRamMb": 6500,
       "approxSizeMb": 710,
+      "minFreeSpaceMb": 1650,
       "licenses": [
         "Vortek (MIT)",
         "bcn_layer (MIT)",
@@ -31,28 +53,17 @@
     },
     {
       "id": "pack-generic-vortek-arm64",
-      "name": "Generic Vortek Fallback + Wine ARM64 Pack",
-      "url": "https://github.com/alwayspossible0-pixal/AeroDesk/releases/download/runtime-m2-placeholder/pack-generic-vortek-arm64.tar.zst",
+      "name": "Generic Vortek Fallback + Wine ARM64 Pack (Planned)",
+      "version": "runtime-m2-placeholder",
+      "url": "https://github.com/Always-Possible/AeroDesk-Packs/releases/download/runtime-m2-placeholder/pack-generic-vortek-arm64.tar.zst",
       "sha256": "PLACEHOLDER_MILESTONE_2",
       "minRamMb": 6500,
       "approxSizeMb": 690,
+      "minFreeSpaceMb": 1600,
       "licenses": [
         "Vortek (MIT)",
         "Wine (LGPL-2.1-or-later)",
         "DXVK (zlib)"
-      ]
-    },
-    {
-      "id": "pack-linux-dev-arm64",
-      "name": "Linux Dev ARM64 Rootfs (code-server + Toolchain)",
-      "url": "https://github.com/alwayspossible0-pixal/AeroDesk/releases/download/runtime-m2-placeholder/pack-linux-dev-arm64.tar.zst",
-      "sha256": "PLACEHOLDER_MILESTONE_2",
-      "minRamMb": 3072,
-      "approxSizeMb": 420,
-      "licenses": [
-        "Alpine/Ubuntu ARM64 Base (Various OSI)",
-        "code-server (MIT)",
-        "LLVM/Clang (Apache-2.0 WITH LLVM-exception)"
       ]
     }
   ]

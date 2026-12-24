@@ -16,7 +16,10 @@ data class RuntimePack(
     val sha256: String,
     val minRamMb: Long,
     val approxSizeMb: Long,
-    val licenses: List<String>
+    val licenses: List<String>,
+    val version: String = "",
+    val sizeBytes: Long = 0L,
+    val minFreeSpaceMb: Long = 0L
 )
 
 data class PackVerificationResult(

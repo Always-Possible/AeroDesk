@@ -146,6 +146,26 @@ fun TaskManagerScreen(
                         }
                     }
 
+                    state.backendCards.filter { it.running }.forEach { card ->
+                        GlassCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(card.backend.displayName, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(card.lastLaunchMessage ?: "Active runtime service", color = palette.textSecondary, fontSize = 10.sp)
+                                }
+                                AeroOutlinedButton(
+                                    text = "Stop Server",
+                                    textColor = palette.red,
+                                    onClick = { controller.stopBackend(card.backend.id) }
+                                )
+                            }
+                        }
+                    }
+
                     state.windows.forEach { win ->
                         val vdState = win.embeddedSessionId?.let { state.embeddedSessions[it] }
                         GlassCard {

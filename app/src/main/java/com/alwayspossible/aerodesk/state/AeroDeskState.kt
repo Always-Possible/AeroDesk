@@ -3,6 +3,7 @@
 package com.alwayspossible.aerodesk.state
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.ui.graphics.ImageBitmap
@@ -227,6 +228,7 @@ data class AeroDeskUiState(
     val startMenuFilter: StartMenuFilter = StartMenuFilter.ALL,
     val webAppInstallerOpen: Boolean = false,
     val pendingNotepadFilePath: String? = null,
+    val pendingBrowserUrl: String? = null,
     // Desktop & Overlays
     val desktopFolders: List<WorkspaceEntry> = emptyList(),
     val desktopSortMode: DesktopSortMode = DesktopSortMode.NAME,
@@ -415,6 +417,12 @@ class AeroDeskController(
     fun shutdown() {
         networkObserver.stop()
         telemetryJob?.cancel()
+        val linuxBackend = backends.filterIsInstance<LinuxDevBackend>().firstOrNull()
+        if (linuxBackend != null && linuxBackend.isRunning()) {
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching { linuxBackend.stop() }
+            }
+        }
         stopAllEmbeddedSessions()
         hostBridgeDaemon.stop()
     }
@@ -1086,8 +1094,36 @@ class AeroDeskController(
         }
     }
 
+    fun openUrlInBrowser(url: String) {
+        _uiState.update { it.copy(pendingBrowserUrl = url) }
+        openWindow(WindowKind.BROWSER)
+    }
+
+    fun clearPendingBrowserUrl() {
+        _uiState.update { it.copy(pendingBrowserUrl = null) }
+    }
+
+    fun openUrlExternal(url: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+        }.onFailure { err ->
+            appendBackendLog("Could not open external browser: ${err.message}")
+        }
+    }
+
     fun deletePack(packId: String) {
         scope.launch(Dispatchers.IO) {
+            if (packId == LinuxDevBackend.PACK_ID) {
+                val linuxBackend = backends.filterIsInstance<LinuxDevBackend>().firstOrNull()
+                val installedDir = packManager.getInstalledPackDir(appContext, packId)
+                if (linuxBackend != null && installedDir != null) {
+                    appendBackendLog("Stopping code-server and unmounting mounts before deleting $packId...")
+                    runCatching { linuxBackend.stopAndUnmountRootfs(installedDir) { appendBackendLog(it) } }
+                }
+            }
             packManager.deletePack(appContext, packId)
             _uiState.update { s ->
                 s.copy(
@@ -2147,6 +2183,9 @@ class AeroDeskController(
                 state.copy(backendCards = updatedCards)
             }
             refreshBackendCardsOnly()
+            if (launchResult.launched && !launchResult.serviceUrl.isNullOrBlank()) {
+                openUrlInBrowser(launchResult.serviceUrl!!)
+            }
         }
     }
 
@@ -2161,7 +2200,15 @@ class AeroDeskController(
 
     private fun appendBackendLog(line: String) {
         _uiState.update { state ->
-            state.copy(backendLogs = (state.backendLogs + line).takeLast(120))
+            val nextTerminal = if (line.startsWith("[linux-dev]") || line.startsWith("[code-server]")) {
+                (state.terminalLines + line).takeLast(250)
+            } else {
+                state.terminalLines
+            }
+            state.copy(
+                backendLogs = (state.backendLogs + line).takeLast(120),
+                terminalLines = nextTerminal
+            )
         }
     }
 

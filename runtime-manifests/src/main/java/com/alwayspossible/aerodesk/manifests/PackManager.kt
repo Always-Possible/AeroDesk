@@ -4,6 +4,7 @@ package com.alwayspossible.aerodesk.manifests
 
 import android.content.Context
 import android.os.StatFs
+import android.system.Os
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -53,7 +54,10 @@ class PackManager {
                             sha256 = obj.optString("sha256"),
                             minRamMb = obj.optLong("minRamMb", 0L),
                             approxSizeMb = obj.optLong("approxSizeMb", 0L),
-                            licenses = licenses
+                            licenses = licenses,
+                            version = obj.optString("version", ""),
+                            sizeBytes = obj.optLong("sizeBytes", 0L),
+                            minFreeSpaceMb = obj.optLong("minFreeSpaceMb", 0L)
                         )
                     )
                 }
@@ -107,15 +111,19 @@ class PackManager {
         return runCatching { JSONObject(marker.readText()) }.getOrNull()
     }
 
-    fun checkFreeSpaceForPack(context: Context, approxSizeMb: Long): Pair<Boolean, Long> {
+    fun checkFreeSpaceForPack(
+        context: Context,
+        approxSizeMb: Long,
+        explicitMinFreeMb: Long = 0L
+    ): Pair<Boolean, Long> {
         val availableBytes = runCatching {
             StatFs(context.filesDir.absolutePath).availableBytes
         }.getOrDefault(0L)
         val availableMb = availableBytes / BYTES_PER_MB
-        val requiredMb = if (approxSizeMb > 0L) {
-            (approxSizeMb * SAFETY_SPACE_MULTIPLIER).toLong()
-        } else {
-            64L
+        val requiredMb = when {
+            explicitMinFreeMb > 0L -> explicitMinFreeMb
+            approxSizeMb > 0L -> (approxSizeMb * SAFETY_SPACE_MULTIPLIER).toLong()
+            else -> 64L
         }
         return Pair(availableMb >= requiredMb, availableMb)
     }
@@ -190,13 +198,17 @@ class PackManager {
             )
         }
 
-        val (enoughSpace, availMb) = checkFreeSpaceForPack(context, pack.approxSizeMb)
+        val (enoughSpace, availMb) = checkFreeSpaceForPack(context, pack.approxSizeMb, pack.minFreeSpaceMb)
         if (!enoughSpace) {
-            val neededMb = (pack.approxSizeMb * SAFETY_SPACE_MULTIPLIER).toLong()
+            val neededMb = if (pack.minFreeSpaceMb > 0L) {
+                pack.minFreeSpaceMb
+            } else {
+                (pack.approxSizeMb * SAFETY_SPACE_MULTIPLIER).toLong()
+            }
             return@withContext PackDownloadResult(
                 success = false,
                 archiveFile = null,
-                message = "Insufficient storage: ${availMb} MB free, need ~${neededMb} MB (2.2x pack size)."
+                message = "Insufficient storage: ${availMb} MB free, need ~${neededMb} MB."
             )
         }
 
@@ -224,7 +236,11 @@ class PackManager {
             }
 
             val contentLen = conn.contentLengthLong
-            val totalBytes = if (contentLen > 0L) existingBytes + contentLen else -1L
+            val totalBytes = when {
+                contentLen > 0L -> existingBytes + contentLen
+                pack.sizeBytes > 0L -> pack.sizeBytes
+                else -> -1L
+            }
             val buffer = ByteArray(32768)
             var downloaded = existingBytes
             var windowBytes = 0L
@@ -417,19 +433,26 @@ class PackManager {
 
             val meta = JSONObject().apply {
                 put("packId", pack.id)
+                put("version", pack.version)
                 put("sha256", actualSha256)
                 put("source", sourceTag)
                 put("fileCount", fileCount)
                 put("installedAtEpochMs", System.currentTimeMillis())
             }
             File(destDir, MARKER_FILE).writeText(meta.toString(2))
-            onProgress(PackProgress(archiveFile.length(), archiveFile.length(), 0L, "Installed"))
+
+            // Free staged archive storage immediately after verified extraction
+            if (archiveFile.exists()) {
+                runCatching { archiveFile.delete() }
+            }
+
+            onProgress(PackProgress(pack.sizeBytes.coerceAtLeast(1L), pack.sizeBytes.coerceAtLeast(1L), 0L, "Installed"))
 
             PackInstallResult(
                 success = true,
                 installDir = destDir,
                 computedSha256 = actualSha256,
-                message = "Installed $fileCount entry(s) for ${pack.id} (sha256=${actualSha256.take(12)}...)"
+                message = "Installed $fileCount entry(s) for ${pack.id} (archive cleaned up, sha256=${actualSha256.take(12)}...)"
             )
         } catch (t: Throwable) {
             destDir.deleteRecursively()
@@ -472,11 +495,15 @@ class PackManager {
     private fun extractTarGzSafely(archiveFile: File, destDir: File): Int {
         val destCanonical = destDir.canonicalFile
         var count = 0
-        GZIPInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { gz ->
+        val pendingHardlinks = mutableListOf<Pair<File, String>>()
+
+        GZIPInputStream(BufferedInputStream(FileInputStream(archiveFile), 32768)).use { gz ->
             val header = ByteArray(512)
-            val buf = ByteArray(16384)
+            val buf = ByteArray(32768)
             var nextLongName: String? = null
+            var nextLongLinkName: String? = null
             var nextPaxPath: String? = null
+            var nextPaxLinkPath: String? = null
 
             while (true) {
                 val readHeader = readExact(gz, header)
@@ -486,11 +513,15 @@ class PackManager {
                 val typeFlag = header[156].toInt().toChar()
                 val size = parseTarSize(header, 124, 12)
                 val rawName = readNullTerminated(header, 0, 100)
+                val rawLink = readNullTerminated(header, 157, 100)
                 val prefix = readNullTerminated(header, 345, 155)
                 val ustarName = if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
                 val entryName = nextPaxPath ?: nextLongName ?: ustarName
+                val linkTarget = nextPaxLinkPath ?: nextLongLinkName ?: rawLink
                 nextPaxPath = null
+                nextPaxLinkPath = null
                 nextLongName = null
+                nextLongLinkName = null
 
                 when (typeFlag) {
                     'L' -> {
@@ -498,24 +529,63 @@ class PackManager {
                         skipPadding(gz, size)
                         nextLongName = String(nameBytes, StandardCharsets.UTF_8).trimEnd('\u0000', '\n')
                     }
+                    'K' -> {
+                        val linkBytes = readBytesFixed(gz, size.toInt().coerceAtLeast(0))
+                        skipPadding(gz, size)
+                        nextLongLinkName = String(linkBytes, StandardCharsets.UTF_8).trimEnd('\u0000', '\n')
+                    }
                     'x' -> {
                         val paxBytes = readBytesFixed(gz, size.toInt().coerceAtLeast(0))
                         skipPadding(gz, size)
-                        nextPaxPath = parsePaxPath(String(paxBytes, StandardCharsets.UTF_8))
+                        val paxText = String(paxBytes, StandardCharsets.UTF_8)
+                        nextPaxPath = parsePaxField(paxText, "path")
+                        nextPaxLinkPath = parsePaxField(paxText, "linkpath")
                     }
                     'g' -> {
                         skipFully(gz, size)
                         skipPadding(gz, size)
                     }
                     '5' -> {
-                        val target = resolveSafeEntry(destCanonical, entryName)
-                        target.mkdirs()
+                        val target = resolveSafeEntryLexical(destCanonical, entryName)
+                        if (target != destCanonical) {
+                            target.mkdirs()
+                            val mode = parseTarOctal(header, 100, 8)
+                            applyPosixMode(target, mode)
+                        }
+                        skipFully(gz, size)
+                        skipPadding(gz, size)
+                    }
+                    '2' -> {
+                        // Symlink inside rootfs: verify target does not escape rootfs root
+                        val target = resolveSafeEntryLexical(destCanonical, entryName)
+                        if (target != destCanonical && linkTarget.isNotEmpty()) {
+                            verifyLinkTargetContained(entryName, linkTarget, isSymlink = true)
+                            target.parentFile?.mkdirs()
+                            if (target.exists() || isSymlink(target)) {
+                                target.delete()
+                            }
+                            runCatching { Os.symlink(linkTarget, target.absolutePath) }
+                            count++
+                        }
+                        skipFully(gz, size)
+                        skipPadding(gz, size)
+                    }
+                    '1' -> {
+                        // Hardlink inside rootfs: link after extraction passes
+                        val target = resolveSafeEntryLexical(destCanonical, entryName)
+                        if (target != destCanonical && linkTarget.isNotEmpty()) {
+                            verifyLinkTargetContained(entryName, linkTarget, isSymlink = false)
+                            pendingHardlinks.add(target to linkTarget)
+                        }
                         skipFully(gz, size)
                         skipPadding(gz, size)
                     }
                     '0', '\u0000' -> {
-                        val target = resolveSafeEntry(destCanonical, entryName)
+                        val target = resolveSafeEntryLexical(destCanonical, entryName)
                         target.parentFile?.mkdirs()
+                        if (isSymlink(target)) {
+                            target.delete()
+                        }
                         FileOutputStream(target).use { out ->
                             var remaining = size
                             while (remaining > 0) {
@@ -528,9 +598,7 @@ class PackManager {
                         }
                         skipPadding(gz, size)
                         val mode = parseTarOctal(header, 100, 8)
-                        if ((mode and 0b001_000_000L) != 0L) {
-                            runCatching { target.setExecutable(true, false) }
-                        }
+                        applyPosixMode(target, mode)
                         count++
                     }
                     else -> {
@@ -540,7 +608,95 @@ class PackManager {
                 }
             }
         }
+
+        for ((target, linkPath) in pendingHardlinks) {
+            val src = resolveSafeEntryLexical(destCanonical, linkPath)
+            if (src.exists() && src.isFile) {
+                target.parentFile?.mkdirs()
+                if (target.exists() || isSymlink(target)) target.delete()
+                val linked = runCatching {
+                    Os.link(src.absolutePath, target.absolutePath)
+                    true
+                }.getOrDefault(false)
+                if (!linked) {
+                    runCatching { src.copyTo(target, overwrite = true) }
+                }
+                count++
+            }
+        }
+
         return count
+    }
+
+    private fun applyPosixMode(file: File, tarMode: Long) {
+        val perms = (tarMode and 0x1FFL).toInt()
+        if (perms != 0) {
+            val ok = runCatching {
+                Os.chmod(file.absolutePath, perms)
+                true
+            }.getOrDefault(false)
+            if (!ok && (tarMode and 0b001_000_000L) != 0L) {
+                runCatching { file.setExecutable(true, false) }
+            }
+        } else if ((tarMode and 0b001_000_000L) != 0L) {
+            runCatching { file.setExecutable(true, false) }
+        }
+    }
+
+    private fun isSymlink(file: File): Boolean = runCatching {
+        val lstat = Os.lstat(file.absolutePath)
+        (lstat.st_mode and 0xF000) == 0xA000
+    }.getOrDefault(false)
+
+    private fun normalizeSegments(rawPath: String, allowEscapeCheck: Boolean = true): List<String> {
+        val stack = ArrayDeque<String>()
+        for (part in rawPath.replace('\\', '/').split('/')) {
+            when {
+                part.isEmpty() || part == "." -> Unit
+                part == ".." -> {
+                    if (stack.isEmpty()) {
+                        if (allowEscapeCheck) error("Blocked path traversal entry: $rawPath")
+                    } else {
+                        stack.removeLast()
+                    }
+                }
+                else -> stack.addLast(part)
+            }
+        }
+        return stack.toList()
+    }
+
+    private fun resolveSafeEntryLexical(destCanonical: File, rawEntryName: String): File {
+        val stripped = rawEntryName.trim().trimStart('/')
+        if (stripped.isEmpty() || stripped == ".") return destCanonical
+        val normalized = normalizeSegments(stripped, allowEscapeCheck = true)
+        if (normalized.isEmpty()) return destCanonical
+        val rel = normalized.joinToString("/")
+        return File(destCanonical, rel)
+    }
+
+    private fun verifyLinkTargetContained(entryName: String, linkTarget: String, isSymlink: Boolean) {
+        if (linkTarget.startsWith('/')) {
+            // Inside a chroot rootfs, absolute symlinks stay rooted inside the pack dir
+            normalizeSegments(linkTarget.trimStart('/'), allowEscapeCheck = true)
+        } else if (isSymlink) {
+            val parentSegments = normalizeSegments(entryName.trimStart('/'), allowEscapeCheck = true).dropLast(1)
+            val combined = ArrayDeque(parentSegments)
+            for (part in linkTarget.replace('\\', '/').split('/')) {
+                when {
+                    part.isEmpty() || part == "." -> Unit
+                    part == ".." -> {
+                        if (combined.isEmpty()) {
+                            error("Blocked escaping symlink '$entryName' -> '$linkTarget'")
+                        }
+                        combined.removeLast()
+                    }
+                    else -> combined.addLast(part)
+                }
+            }
+        } else {
+            normalizeSegments(linkTarget, allowEscapeCheck = true)
+        }
     }
 
     private fun resolveSafeEntry(destCanonical: File, rawEntryName: String): File {
@@ -622,13 +778,14 @@ class PackManager {
         return parseTarOctal(buf, offset, len)
     }
 
-    private fun parsePaxPath(paxText: String): String? {
+    private fun parsePaxField(paxText: String, key: String): String? {
+        val prefix = "$key="
         for (line in paxText.lines()) {
             val idx = line.indexOf(' ')
             if (idx <= 0) continue
             val kv = line.substring(idx + 1)
-            if (kv.startsWith("path=")) {
-                return kv.removePrefix("path=").trim()
+            if (kv.startsWith(prefix)) {
+                return kv.removePrefix(prefix).trim()
             }
         }
         return null
@@ -636,22 +793,23 @@ class PackManager {
 
     private fun openFollowingRedirects(initialUrl: String, resumeFromBytes: Long): HttpURLConnection? {
         var currentUrl = initialUrl
-        repeat(5) {
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 30_000
+        repeat(6) {
+            val parsed = URL(currentUrl)
+            val conn = (parsed.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 45_000
                 instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "AeroDesk-PackManager/1.0")
+                setRequestProperty("User-Agent", "AeroDesk")
                 if (resumeFromBytes > 0L) {
                     setRequestProperty("Range", "bytes=$resumeFromBytes-")
                 }
             }
             val code = conn.responseCode
-            if (code in 300..399) {
+            if (code in listOf(301, 302, 303, 307, 308)) {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
                 if (loc.isNullOrBlank()) return null
-                currentUrl = loc
+                currentUrl = URL(parsed, loc).toString()
             } else {
                 return conn
             }
