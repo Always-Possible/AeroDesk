@@ -158,7 +158,7 @@ fun TaskManagerScreen(
                                     Text(card.lastLaunchMessage ?: "Active runtime service", color = palette.textSecondary, fontSize = 10.sp)
                                 }
                                 AeroOutlinedButton(
-                                    text = "Stop Server",
+                                    text = "Stop",
                                     textColor = palette.red,
                                     onClick = { controller.stopBackend(card.backend.id) }
                                 )

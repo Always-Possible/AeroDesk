@@ -21,18 +21,22 @@
     },
     {
       "id": "pack-adreno-turnip-arm64",
-      "name": "Adreno Turnip + Wine ARM64 Runtime Pack (Planned)",
-      "version": "runtime-m2-placeholder",
-      "url": "https://github.com/Always-Possible/AeroDesk-Packs/releases/download/runtime-m2-placeholder/pack-adreno-turnip-arm64.tar.zst",
-      "sha256": "PLACEHOLDER_MILESTONE_2",
+      "name": "Adreno Turnip + Wine WoW64 + Box64 + DXVK (ARM64)",
+      "version": "packs-v0.2.0",
+      "url": "https://github.com/Always-Possible/AeroDesk-Packs/releases/download/packs-v0.2.0/aerodesk-adreno-turnip-arm64-packs-v0.2.0.tar.gz",
+      "sha256": "78dea0c54bcef4fcfc03ad71f318af7efdba903ea04483a0f8bde0df13f704b4",
+      "sizeBytes": 467007542,
       "minRamMb": 6500,
-      "approxSizeMb": 680,
-      "minFreeSpaceMb": 1600,
+      "approxSizeMb": 446,
+      "minFreeSpaceMb": 1200,
       "licenses": [
-        "Mesa-Turnip (MIT)",
+        "Debian Trixie Slim (DFSG/GPL/MIT/BSD)",
         "Wine (LGPL-2.1-or-later)",
-        "DXVK (zlib)",
-        "vkd3d-proton (LGPL-2.1-or-later)"
+        "Box64 v0.4.4 (MIT)",
+        "DXVK v3.2.1 (zlib)",
+        "Mesa Turnip (MIT)",
+        "Xvfb/Openbox/x11vnc/noVNC (MIT/GPL-2.0/MPL-2.0/LGPL-3.0)",
+        "Liberation Fonts (OFL-1.1)"
       ]
     },
     {

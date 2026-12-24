@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.List
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Search
@@ -113,6 +114,7 @@ fun FileExplorerScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameInput by remember { mutableStateOf("") }
     var showPhoneDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingExeEntry by remember { mutableStateOf<com.alwayspossible.aerodesk.workspace.WorkspaceEntry?>(null) }
 
     val legacyStoragePermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -196,6 +198,37 @@ fun FileExplorerScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (pendingExeEntry != null) {
+        val exe = pendingExeEntry!!
+        AlertDialog(
+            onDismissRequest = { pendingExeEntry = null },
+            title = { Text("Run Windows Executable", fontSize = 14.sp) },
+            text = {
+                Text(
+                    text = "Launch '${exe.name}' with Wine (Box64 + Turnip Vulkan)?",
+                    fontSize = 12.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingExeEntry = null
+                    controller.runExplorerEntryWithWine(exe)
+                }) { Text("Run with Wine (Box64)") }
+            },
+            dismissButton = {
+                Row {
+                    if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
+                        TextButton(onClick = {
+                            pendingExeEntry = null
+                            controller.openExplorerEntry(exe)
+                        }) { Text("Open with Android") }
+                    }
+                    TextButton(onClick = { pendingExeEntry = null }) { Text("Cancel") }
+                }
             }
         )
     }
@@ -344,6 +377,16 @@ fun FileExplorerScreen(
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             if (isWorkspaceWritable) {
+                val selectedEntry = state.explorerEntries.firstOrNull {
+                    it.relativePath == state.explorerSelectedRelPath
+                }
+                if (selectedEntry != null && !selectedEntry.isDirectory &&
+                    selectedEntry.name.endsWith(".exe", ignoreCase = true)
+                ) {
+                    CommandBarButton(Icons.Rounded.PlayArrow, "Run with Wine (Box64)") {
+                        controller.runExplorerEntryWithWine(selectedEntry)
+                    }
+                }
                 CommandBarButton(Icons.Rounded.CreateNewFolder, "New") { showNewFolderDialog = true }
                 CommandBarButton(Icons.Rounded.ContentCut, "Cut", enabled = hasSelection) {
                     controller.copyOrCutSelected(isCut = true)
@@ -589,10 +632,13 @@ fun FileExplorerScreen(
                         state = state,
                         controller = controller,
                         onRequestPermission = requestPhoneStorageAccess,
-                        onOpenSaf = { safLauncher.launch(null) }
+                        onOpenSaf = { safLauncher.launch(null) },
+                        onExeOpen = { entry -> pendingExeEntry = entry }
                     )
                     ExplorerLocation.SAF_TREE -> SafFolderView(state, controller)
-                    else -> WorkspaceEntriesView(state, controller)
+                    else -> WorkspaceEntriesView(state, controller) { entry ->
+                        pendingExeEntry = entry
+                    }
                 }
             }
         }
@@ -782,7 +828,8 @@ private fun PhoneStorageView(
     state: AeroDeskUiState,
     controller: AeroDeskController,
     onRequestPermission: () -> Unit,
-    onOpenSaf: () -> Unit
+    onOpenSaf: () -> Unit,
+    onExeOpen: (com.alwayspossible.aerodesk.workspace.WorkspaceEntry) -> Unit
 ) {
     val palette = LocalAeroPalette.current
     if (!state.hasPhoneStoragePermission) {
@@ -823,7 +870,7 @@ private fun PhoneStorageView(
             }
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            WorkspaceEntriesView(state = state, controller = controller)
+            WorkspaceEntriesView(state = state, controller = controller, onExeOpen = onExeOpen)
         }
     }
 }
@@ -872,7 +919,8 @@ private fun DriveCard(
 @Composable
 private fun WorkspaceEntriesView(
     state: AeroDeskUiState,
-    controller: AeroDeskController
+    controller: AeroDeskController,
+    onExeOpen: (com.alwayspossible.aerodesk.workspace.WorkspaceEntry) -> Unit
 ) {
     val palette = LocalAeroPalette.current
     val q = state.explorerSearchQuery.trim()
@@ -908,7 +956,11 @@ private fun WorkspaceEntriesView(
                 Surface(
                     modifier = Modifier.clickable {
                         if (selected) {
-                            controller.openExplorerEntry(entry)
+                            if (!entry.isDirectory && entry.name.endsWith(".exe", ignoreCase = true)) {
+                                onExeOpen(entry)
+                            } else {
+                                controller.openExplorerEntry(entry)
+                            }
                         } else {
                             controller.selectExplorerEntry(entry.relativePath)
                         }
@@ -952,7 +1004,11 @@ private fun WorkspaceEntriesView(
                         .background(if (selected) palette.accent.copy(alpha = 0.20f) else Color.Transparent)
                         .clickable {
                             if (selected) {
-                                controller.openExplorerEntry(entry)
+                                if (!entry.isDirectory && entry.name.endsWith(".exe", ignoreCase = true)) {
+                                    onExeOpen(entry)
+                                } else {
+                                    controller.openExplorerEntry(entry)
+                                }
                             } else {
                                 controller.selectExplorerEntry(entry.relativePath)
                             }

@@ -309,6 +309,7 @@ class BrowserController(
         } else {
             val label = when {
                 normalized.contains("127.0.0.1:8443") || normalized.contains("localhost:8443") -> "code-server"
+                normalized.contains("127.0.0.1:6080") || normalized.contains("localhost:6080") -> "Wine Desktop"
                 else -> normalized.removePrefix("https://").removePrefix("http://").substringBefore('/')
             }
             val active = _state.value.activeTab
@@ -749,7 +750,11 @@ class BrowserController(
                     if (url == null || url == "about:blank") return
                     val tab = _state.value.tabs.firstOrNull { it.id == tabId }
                     val pageTitle = view?.title?.takeIf { it.isNotBlank() }
-                        ?: if (isLocalHostUrl(url)) "code-server" else url
+                        ?: when {
+                            url.contains(":6080") -> "Wine Desktop"
+                            isLocalHostUrl(url) -> "code-server"
+                            else -> url
+                        }
                     updateTab(tabId) {
                         it.copy(
                             url = url,

@@ -58,6 +58,8 @@ fun AppsAndRuntimesScreen(
     var pendingImportPack by remember { mutableStateOf<RuntimePack?>(null) }
     var optionalShaInput by remember { mutableStateOf("") }
     var showShaDialogForUri by remember { mutableStateOf<Pair<RuntimePack, android.net.Uri>?>(null) }
+    var showRunExeDialog by remember { mutableStateOf(false) }
+    var exePathInput by remember { mutableStateOf("") }
 
     val archivePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -103,6 +105,59 @@ fun AppsAndRuntimesScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showShaDialogForUri = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showRunExeDialog) {
+        val candidates = remember(showRunExeDialog) { controller.listCandidateExeFiles() }
+        AlertDialog(
+            onDismissRequest = { showRunExeDialog = false },
+            title = { Text("Run Windows .exe (Wine + Box64)", fontSize = 14.sp) },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Enter a chroot path (/workspace/... or /mnt/phone/...) or pick a detected .exe below:",
+                        fontSize = 11.sp
+                    )
+                    OutlinedTextField(
+                        value = exePathInput,
+                        onValueChange = { exePathInput = it },
+                        singleLine = true,
+                        label = { Text("Target .exe path") }
+                    )
+                    if (candidates.isNotEmpty()) {
+                        Text("Detected .exe files", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        candidates.forEach { (label, chrootPath) ->
+                            AeroOutlinedButton(
+                                text = label,
+                                onClick = { exePathInput = chrootPath }
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "No .exe files found in Workspace or D:\\Download yet.",
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = exePathInput.trim()
+                        showRunExeDialog = false
+                        if (target.isNotEmpty()) {
+                            controller.launchWineExe(target)
+                        }
+                    }
+                ) { Text("Run .exe") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRunExeDialog = false }) { Text("Cancel") }
             }
         )
     }
@@ -200,9 +255,22 @@ fun AppsAndRuntimesScreen(
                         onClick = { controller.prepareBackend(card.backend.id) }
                     )
                     AeroButton(
-                        text = if (card.backend.id == "linux-dev") "Launch code-server" else "Launch Slot",
+                        text = when (card.backend.id) {
+                            "linux-dev" -> "Launch code-server"
+                            "wine-desktop" -> "Launch Wine Desktop"
+                            else -> "Launch Slot"
+                        },
                         onClick = { controller.launchBackend(card.backend.id) }
                     )
+                    if (card.backend.id == "wine-desktop") {
+                        AeroOutlinedButton(
+                            text = "Run .exe",
+                            onClick = {
+                                exePathInput = ""
+                                showRunExeDialog = true
+                            }
+                        )
+                    }
                     if (card.running && card.backend.id == "linux-dev") {
                         AeroOutlinedButton(
                             text = "Open in AeroBrowser",
@@ -213,9 +281,20 @@ fun AppsAndRuntimesScreen(
                             onClick = { controller.openUrlExternal("http://127.0.0.1:8443") }
                         )
                     }
+                    if (card.running && card.backend.id == "wine-desktop") {
+                        val wineUrl = controller.wineServiceUrl()
+                        AeroOutlinedButton(
+                            text = "Open Display",
+                            onClick = { controller.openUrlInBrowser(wineUrl) }
+                        )
+                        AeroOutlinedButton(
+                            text = "External Browser",
+                            onClick = { controller.openUrlExternal(wineUrl) }
+                        )
+                    }
                     if (card.running) {
                         AeroOutlinedButton(
-                            text = "Stop Server",
+                            text = if (card.backend.id == "wine-desktop") "Stop Wine" else "Stop Server",
                             textColor = palette.red,
                             onClick = { controller.stopBackend(card.backend.id) }
                         )

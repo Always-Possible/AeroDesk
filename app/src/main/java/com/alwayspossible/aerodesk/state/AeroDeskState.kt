@@ -334,7 +334,9 @@ class AeroDeskController(
     private val embeddedCollectors = ConcurrentHashMap<String, Job>()
 
     private val backends: List<RuntimeBackend> = listOf(
-        WineBackend(appContext),
+        WineBackend(appContext) {
+            _uiState.value.privilegeSnapshot?.activeProvider ?: StandardProvider()
+        },
         LinuxDevBackend(appContext) {
             _uiState.value.privilegeSnapshot?.activeProvider ?: StandardProvider()
         },
@@ -428,9 +430,15 @@ class AeroDeskController(
         networkObserver.stop()
         telemetryJob?.cancel()
         val linuxBackend = backends.filterIsInstance<LinuxDevBackend>().firstOrNull()
-        if (linuxBackend != null && linuxBackend.isRunning()) {
+        val wineBackend = backends.filterIsInstance<WineBackend>().firstOrNull()
+        if ((linuxBackend != null && linuxBackend.isRunning()) || (wineBackend != null && wineBackend.isRunning())) {
             CoroutineScope(Dispatchers.IO).launch {
-                runCatching { linuxBackend.stop() }
+                if (linuxBackend != null && linuxBackend.isRunning()) {
+                    runCatching { linuxBackend.stop() }
+                }
+                if (wineBackend != null && wineBackend.isRunning()) {
+                    runCatching { wineBackend.stop() }
+                }
             }
         }
         stopAllEmbeddedSessions()
@@ -1056,9 +1064,17 @@ class AeroDeskController(
                     }
                 )
                 _uiState.update { s ->
+                    val nextCards = if (install.success) {
+                        s.backendCards.map { card ->
+                            val matchesPack = (pack.id == LinuxDevBackend.PACK_ID && card.backend.id == "linux-dev") ||
+                                (pack.id == WineBackend.PACK_ID && card.backend.id == "wine-desktop")
+                            if (matchesPack) card.copy(lastLaunchMessage = null) else card
+                        }
+                    } else s.backendCards
                     s.copy(
                         packStatusMessages = s.packStatusMessages + (pack.id to install.message),
-                        packProgress = s.packProgress - pack.id
+                        packProgress = s.packProgress - pack.id,
+                        backendCards = nextCards
                     )
                 }
             } else {
@@ -1100,9 +1116,17 @@ class AeroDeskController(
                 }
             )
             _uiState.update { s ->
+                val nextCards = if (res.success) {
+                    s.backendCards.map { card ->
+                        val matchesPack = (pack.id == LinuxDevBackend.PACK_ID && card.backend.id == "linux-dev") ||
+                            (pack.id == WineBackend.PACK_ID && card.backend.id == "wine-desktop")
+                        if (matchesPack) card.copy(lastLaunchMessage = null) else card
+                    }
+                } else s.backendCards
                 s.copy(
                     packStatusMessages = s.packStatusMessages + (pack.id to res.message),
-                    packProgress = s.packProgress - pack.id
+                    packProgress = s.packProgress - pack.id,
+                    backendCards = nextCards
                 )
             }
             refreshPackStates()
@@ -1145,11 +1169,23 @@ class AeroDeskController(
                     appendBackendLog("Stopping code-server and unmounting mounts before deleting $packId...")
                     runCatching { linuxBackend.stopAndUnmountRootfs(installedDir) { appendBackendLog(it) } }
                 }
+            } else if (packId == WineBackend.PACK_ID) {
+                val wineBackend = backends.filterIsInstance<WineBackend>().firstOrNull()
+                val installedDir = packManager.getInstalledPackDir(appContext, packId)
+                if (wineBackend != null && installedDir != null) {
+                    appendBackendLog("Stopping Wine Desktop and unmounting mounts before deleting $packId...")
+                    runCatching { wineBackend.stopAndUnmountRootfs(installedDir) { appendBackendLog(it) } }
+                }
             }
             packManager.deletePack(appContext, packId)
             _uiState.update { s ->
                 s.copy(
-                    packStatusMessages = s.packStatusMessages + (packId to "Deleted pack and staging archives.")
+                    packStatusMessages = s.packStatusMessages + (packId to "Deleted pack and staging archives."),
+                    backendCards = s.backendCards.map { card ->
+                        val matchesPack = (packId == LinuxDevBackend.PACK_ID && card.backend.id == "linux-dev") ||
+                            (packId == WineBackend.PACK_ID && card.backend.id == "wine-desktop")
+                        if (matchesPack) card.copy(running = false, lastLaunchMessage = null) else card
+                    }
                 )
             }
             refreshPackStates()
@@ -2261,9 +2297,101 @@ class AeroDeskController(
         }
     }
 
+    fun wineServiceUrl(): String {
+        return backends.filterIsInstance<WineBackend>().firstOrNull()?.activeServiceUrl
+            ?: WineBackend.DEFAULT_NOVNC_URL
+    }
+
+    fun isWinePackInstalled(): Boolean {
+        return packManager.getInstalledPackDir(appContext, WineBackend.PACK_ID) != null
+    }
+
+    fun listCandidateExeFiles(): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        val wsRoot = File(appContext.filesDir, "desktop-fs")
+        listOf("Downloads", "Desktop", "Documents").forEach { sub ->
+            val dir = File(wsRoot, sub)
+            dir.listFiles()?.filter { it.isFile && it.name.endsWith(".exe", ignoreCase = true) }
+                ?.take(12)
+                ?.forEach { f ->
+                    val rel = "$sub/${f.name}"
+                    out.add("C:\\$sub\\${f.name}" to "/workspace/$rel")
+                }
+        }
+        val phoneRoot = phoneStorage.phoneRootDir
+        if (phoneStorage.hasAllFilesAccess()) {
+            listOf("Download", "Documents").forEach { sub ->
+                val dir = File(phoneRoot, sub)
+                runCatching {
+                    dir.listFiles()?.filter { it.isFile && it.name.endsWith(".exe", ignoreCase = true) }
+                        ?.take(15)
+                        ?.forEach { f ->
+                            out.add("D:\\$sub\\${f.name}" to "/mnt/phone/$sub/${f.name}")
+                        }
+                }
+            }
+        }
+        return out.distinctBy { it.second }
+    }
+
+    fun launchWineExe(pathOrChroot: String) {
+        val trimmed = pathOrChroot.trim()
+        if (trimmed.isEmpty()) return
+        if (!isWinePackInstalled()) {
+            val msg = "Install '${WineBackend.PACK_ID}' in Apps & Runtimes first to run .exe files."
+            appendBackendLog("[wine-desktop] $msg")
+            _uiState.update { it.copy(explorerStatusMessage = msg) }
+            openWindow(WindowKind.APPS)
+            return
+        }
+        val mapped = mapToWineChrootPath(trimmed)
+        if (mapped == null) {
+            val msg = "Unsupported path for Wine chroot: $trimmed (place .exe in Workspace or Phone Storage D:)."
+            appendBackendLog("[wine-desktop] $msg")
+            _uiState.update { it.copy(explorerStatusMessage = msg) }
+            return
+        }
+        launchBackend("wine-desktop", command = mapped)
+    }
+
+    fun runExplorerEntryWithWine(entry: WorkspaceEntry) {
+        if (entry.isDirectory || !entry.name.endsWith(".exe", ignoreCase = true)) return
+        val loc = _uiState.value.explorerLocation
+        val chrootPath = when (loc) {
+            ExplorerLocation.PHONE_STORAGE -> "/mnt/phone/${entry.relativePath.trimStart('/')}"
+            ExplorerLocation.Z_DRIVE, ExplorerLocation.HOME, ExplorerLocation.THIS_PC, ExplorerLocation.SAF_TREE -> null
+            else -> "/workspace/${entry.relativePath.trimStart('/')}"
+        }
+        if (chrootPath == null) {
+            _uiState.update {
+                it.copy(explorerStatusMessage = "Copy this .exe to Workspace (C:) or Phone Storage (D:) to run with Wine.")
+            }
+            return
+        }
+        launchWineExe(chrootPath)
+    }
+
+    private fun mapToWineChrootPath(raw: String): String? {
+        if (raw.startsWith("/workspace/") || raw.startsWith("/mnt/phone/")) return raw
+        val wsRoot = File(appContext.filesDir, "desktop-fs").canonicalPath
+        val phoneRoot = runCatching { phoneStorage.phoneRootDir.canonicalPath }.getOrDefault("/storage/emulated/0")
+        val canon = runCatching { File(raw).canonicalPath }.getOrDefault(raw)
+        return when {
+            canon.startsWith("$wsRoot/") -> "/workspace/${canon.removePrefix("$wsRoot/")}"
+            canon.startsWith("$phoneRoot/") -> "/mnt/phone/${canon.removePrefix("$phoneRoot/")}"
+            canon.startsWith("/storage/emulated/0/") -> "/mnt/phone/${canon.removePrefix("/storage/emulated/0/")}"
+            else -> null
+        }
+    }
+
     private fun appendBackendLog(line: String) {
         _uiState.update { state ->
-            val nextTerminal = if (line.startsWith("[linux-dev]") || line.startsWith("[code-server]")) {
+            val nextTerminal = if (
+                line.startsWith("[linux-dev]") ||
+                line.startsWith("[code-server]") ||
+                line.startsWith("[wine-desktop]") ||
+                line.startsWith("[wine]")
+            ) {
                 (state.terminalLines + line).takeLast(250)
             } else {
                 state.terminalLines
