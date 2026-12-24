@@ -2341,7 +2341,7 @@ class AeroDeskController(
             val msg = "Install '${WineBackend.PACK_ID}' in Apps & Runtimes first to run .exe files."
             appendBackendLog("[wine-desktop] $msg")
             _uiState.update { it.copy(explorerStatusMessage = msg) }
-            openWindow(WindowKind.APPS)
+            openWindow(WindowKind.APPS_RUNTIMES)
             return
         }
         val mapped = mapToWineChrootPath(trimmed)
