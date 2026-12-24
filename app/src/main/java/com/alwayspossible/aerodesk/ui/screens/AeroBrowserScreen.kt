@@ -714,7 +714,7 @@ fun AeroBrowserScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Downloads", color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        AeroOutlinedButton("Open in Explorer") {
+                        AeroOutlinedButton(text = "Open in Explorer", onClick = {
                             downloadsOpen = false
                             val loc = if (controller.phoneStorage.hasAllFilesAccess()) {
                                 ExplorerLocation.PHONE_STORAGE
@@ -722,7 +722,7 @@ fun AeroBrowserScreen(
                                 ExplorerLocation.DOWNLOADS
                             }
                             controller.openWindow(WindowKind.EXPLORER, explorerTarget = loc)
-                        }
+                        })
                     }
                     if (ui.downloads.isEmpty()) {
                         Text("No downloads yet.", color = palette.textSecondary, fontSize = 12.sp)
@@ -755,7 +755,7 @@ fun AeroBrowserScreen(
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        AeroOutlinedButton("Close") { downloadsOpen = false }
+                        AeroOutlinedButton(text = "Close", onClick = { downloadsOpen = false })
                     }
                 }
             }
@@ -777,9 +777,9 @@ fun AeroBrowserScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Browsing History", color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        AeroOutlinedButton("Clear", textColor = palette.red) {
+                        AeroOutlinedButton(text = "Clear", textColor = palette.red, onClick = {
                             bc.clearBrowsingData()
-                        }
+                        })
                     }
                     if (ui.history.isEmpty()) {
                         Text("No history recorded.", color = palette.textSecondary, fontSize = 12.sp)
@@ -807,7 +807,7 @@ fun AeroBrowserScreen(
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        AeroOutlinedButton("Close") { historyOpen = false }
+                        AeroOutlinedButton(text = "Close", onClick = { historyOpen = false })
                     }
                 }
             }
@@ -854,13 +854,13 @@ fun AeroBrowserScreen(
                             .padding(horizontal = 10.dp, vertical = 7.dp)
                     )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                        AeroOutlinedButton("Cancel") { addDialOpen = false }
-                        AeroButton("Add") {
+                        AeroOutlinedButton(text = "Cancel", onClick = { addDialOpen = false })
+                        AeroButton(text = "Add", onClick = {
                             if (urlDraft.isNotBlank()) {
                                 bc.addSpeedDial(titleDraft, urlDraft)
                             }
                             addDialOpen = false
-                        }
+                        })
                     }
                 }
             }
