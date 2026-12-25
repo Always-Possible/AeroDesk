@@ -262,30 +262,31 @@ class AeroDeskUpdater(
                     AeroDiagnostics.log(LogCategory.PACK_MANAGER, lvl, "[Update] $msg")
                 }
             )
-            if (!dl.success || dl.file == null) {
+            val downloadedFile = dl.file
+            if (!dl.success || downloadedFile == null) {
                 return@withContext Result.failure(IllegalStateException(dl.message))
             }
 
-            onProgress(PackProgress(dl.file.length(), dl.file.length(), 0L, "Verifying SHA-256"))
+            onProgress(PackProgress(downloadedFile.length(), downloadedFile.length(), 0L, "Verifying SHA-256"))
             var expectedSha = update.expectedSha256?.trim()?.lowercase()?.takeIf { SHA256_REGEX.matches(it) }
             if (expectedSha == null && !update.sha256SumsUrl.isNullOrBlank()) {
                 val sumsText = fetchTextFollowingRedirects(update.sha256SumsUrl)
                 expectedSha = sumsText?.let { parseSha256ForAsset(it, update.apkName) }
             }
             if (expectedSha == null) {
-                dl.file.delete()
+                downloadedFile.delete()
                 val msg = "Missing SHA-256 entry in SHA256SUMS.txt for ${update.apkName}; install blocked."
                 AeroDiagnostics.logError(LogCategory.PACK_MANAGER, msg)
                 return@withContext Result.failure(IllegalStateException(msg))
             }
 
-            val actualSha = packManager.computeSha256(dl.file).lowercase()
+            val actualSha = packManager.computeSha256(downloadedFile).lowercase()
             val matches = MessageDigest.isEqual(
                 actualSha.toByteArray(StandardCharsets.UTF_8),
                 expectedSha.toByteArray(StandardCharsets.UTF_8)
             )
             if (!matches) {
-                dl.file.delete()
+                downloadedFile.delete()
                 val msg = "APK SHA-256 mismatch: expected ${expectedSha.take(12)}..., got ${actualSha.take(12)}..."
                 AeroDiagnostics.logError(LogCategory.PACK_MANAGER, msg)
                 return@withContext Result.failure(IllegalStateException(msg))
@@ -295,7 +296,7 @@ class AeroDeskUpdater(
                 LogCategory.PACK_MANAGER,
                 "Verified update APK ${update.apkName} (sha256=${actualSha.take(12)}...)."
             )
-            Result.success(dl.file to actualSha)
+            Result.success(downloadedFile to actualSha)
         } catch (t: Throwable) {
             val msg = friendlyNetworkError("APK download", t)
             AeroDiagnostics.logError(LogCategory.PACK_MANAGER, msg)
