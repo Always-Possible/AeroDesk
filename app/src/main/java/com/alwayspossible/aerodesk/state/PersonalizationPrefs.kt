@@ -120,7 +120,12 @@ data class PersonalizationState(
     val pinnedAndroidPackages: Set<String> = emptySet(),
     val androidAppLaunchMode: AndroidAppLaunchMode = AndroidAppLaunchMode.PC_FREEFORM,
     val maxEmbeddedWindows: Int = 0, // 0 = Unlimited (default)
-    val embeddedTargetFps: Int = 30
+    val embeddedTargetFps: Int = 30,
+    val includePrereleases: Boolean = false,
+    val autoCheckUpdates: Boolean = true,
+    val lastUpdateCheckMs: Long = 0L,
+    val updateEtagApp: String? = null,
+    val updateEtagPacks: String? = null
 )
 
 class PersonalizationPrefs(context: Context) {
@@ -213,7 +218,12 @@ class PersonalizationPrefs(context: Context) {
             maxEmbeddedWindows = prefs.getInt(KEY_MAX_EMBEDDED_WINDOWS, 0).coerceAtLeast(0),
             embeddedTargetFps = prefs.getInt(KEY_EMBEDDED_TARGET_FPS, 30).let {
                 if (it == 60) 60 else 30
-            }
+            },
+            includePrereleases = prefs.getBoolean(KEY_INCLUDE_PRERELEASES, false),
+            autoCheckUpdates = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
+            lastUpdateCheckMs = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L),
+            updateEtagApp = prefs.getString(KEY_UPDATE_ETAG_APP, null),
+            updateEtagPacks = prefs.getString(KEY_UPDATE_ETAG_PACKS, null)
         )
     }
 
@@ -251,6 +261,11 @@ class PersonalizationPrefs(context: Context) {
             .putString(KEY_ANDROID_LAUNCH_MODE, state.androidAppLaunchMode.name)
             .putInt(KEY_MAX_EMBEDDED_WINDOWS, state.maxEmbeddedWindows)
             .putInt(KEY_EMBEDDED_TARGET_FPS, state.embeddedTargetFps)
+            .putBoolean(KEY_INCLUDE_PRERELEASES, state.includePrereleases)
+            .putBoolean(KEY_AUTO_CHECK_UPDATES, state.autoCheckUpdates)
+            .putLong(KEY_LAST_UPDATE_CHECK_MS, state.lastUpdateCheckMs)
+            .putString(KEY_UPDATE_ETAG_APP, state.updateEtagApp)
+            .putString(KEY_UPDATE_ETAG_PACKS, state.updateEtagPacks)
             .apply()
     }
 
@@ -315,5 +330,10 @@ class PersonalizationPrefs(context: Context) {
         private const val KEY_ANDROID_LAUNCH_MODE = "android_app_launch_mode"
         private const val KEY_MAX_EMBEDDED_WINDOWS = "max_embedded_windows"
         private const val KEY_EMBEDDED_TARGET_FPS = "embedded_target_fps"
+        private const val KEY_INCLUDE_PRERELEASES = "include_prereleases"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+        private const val KEY_UPDATE_ETAG_APP = "update_etag_app"
+        private const val KEY_UPDATE_ETAG_PACKS = "update_etag_packs"
     }
 }

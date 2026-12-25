@@ -373,6 +373,7 @@ fun AeroDeskShell(
                         onFocusX11Window = { id -> controller.focusX11Window(id) },
                         onCloseX11Window = { id -> controller.closeX11Window(id) },
                         onToggleX11Keyboard = { x11SurfaceViewRef?.toggleSoftKeyboard() },
+                        hasUpdateAvailable = state.updateState.hasAnyUpdate,
                         onToggleStartMenu = { focusSearch -> controller.toggleStartMenu(focusSearch) },
                         onToggleTaskView = { controller.toggleTaskView() },
                         onClickTaskbarApp = { kind -> controller.focusOrToggleWindowFromTaskbar(kind) },

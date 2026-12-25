@@ -221,6 +221,13 @@ fun SettingsScreen(
                             .weight(1f)
                             .padding(start = 8.dp)
                     )
+                    if (cat == SettingsCategory.UPDATE && state.updateState.hasAnyUpdate) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(palette.accent, CircleShape)
+                        )
+                    }
                     if (cat == SettingsCategory.DIAGNOSTICS && diagSnap.hasRecentErrors) {
                         Box(
                             modifier = Modifier
@@ -917,6 +924,7 @@ fun SettingsScreen(
                         )
                     }
                 }
+                SettingsCategory.UPDATE -> UpdateCenterScreen(state = state, controller = controller)
                 SettingsCategory.DIAGNOSTICS -> Unit
             }
         }

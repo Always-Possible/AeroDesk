@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.ui.graphics.ImageBitmap
+import com.alwayspossible.aerodesk.BuildConfig
 import com.alwayspossible.aerodesk.apps.AndroidAppRepository
 import com.alwayspossible.aerodesk.apps.InstalledAndroidApp
 import com.alwayspossible.aerodesk.backend.AvfVmBackend
@@ -22,6 +23,9 @@ import com.alwayspossible.aerodesk.diagnostics.HealthCheckItem
 import com.alwayspossible.aerodesk.diagnostics.HealthStatus
 import com.alwayspossible.aerodesk.diagnostics.LogCategory
 import com.alwayspossible.aerodesk.diagnostics.LogLevel
+import com.alwayspossible.aerodesk.update.AeroDeskUpdateUiState
+import com.alwayspossible.aerodesk.update.AeroDeskUpdater
+import com.alwayspossible.aerodesk.update.AppUpdateInfo
 import com.alwayspossible.aerodesk.x11.NativeX11Engine
 import com.alwayspossible.aerodesk.x11.NativeX11Status
 import com.alwayspossible.aerodesk.x11.X11WindowInfo
@@ -51,6 +55,7 @@ import com.alwayspossible.aerodesk.workspace.SafEntry
 import com.alwayspossible.aerodesk.workspace.StorageFormatter
 import com.alwayspossible.aerodesk.workspace.WorkspaceEntry
 import com.alwayspossible.aerodesk.workspace.WorkspaceFs
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -167,6 +172,7 @@ enum class SettingsCategory(val label: String) {
     ACCOUNTS("Accounts"),
     TIME_LANGUAGE("Time & language"),
     PRIVACY_SECURITY("Privacy & security"),
+    UPDATE("AeroDesk Update"),
     DEVELOPER("Developer"),
     DIAGNOSTICS("Diagnostics & Logs")
 }
@@ -242,6 +248,9 @@ data class AeroDeskUiState(
     val packProgress: Map<String, PackProgress> = emptyMap(),
     val packStatusMessages: Map<String, String> = emptyMap(),
     val packInstalledVersions: Map<String, String> = emptyMap(),
+    val queuedPackIds: List<String> = emptyList(),
+    val activePackDownloadId: String? = null,
+    val updateState: AeroDeskUpdateUiState = AeroDeskUpdateUiState(),
     // Option A Native Rootless X11 Overlay State
     val x11Status: NativeX11Status = NativeX11Status(),
     val x11Windows: List<X11WindowInfo> = emptyList(),
@@ -330,7 +339,13 @@ class AeroDeskController(
     private val onRequestExit: () -> Unit = {}
 ) {
     private val appContext = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val uncaughtCoroutineHandler = CoroutineExceptionHandler { _, throwable ->
+        AeroDiagnostics.logError(
+            LogCategory.APP_CRASHES,
+            "Handled coroutine error: ${throwable::class.java.simpleName}: ${throwable.message ?: "unknown"}"
+        )
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + uncaughtCoroutineHandler)
 
     private val personalizationPrefs = PersonalizationPrefs(appContext)
     val workspaceFs = WorkspaceFs(appContext)
@@ -354,7 +369,12 @@ class AeroDeskController(
         sessionTokenHex = hostBridgeDaemon.sessionTokenHex
     )
     val packManager = PackManager()
+    private val updater = AeroDeskUpdater(appContext, packManager)
     private val packCancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val packQueueLock = Any()
+    private val packDownloadQueue = ArrayDeque<RuntimePack>()
+    private var packQueueJob: Job? = null
+    private var appUpdateCancelFlag: AtomicBoolean? = null
     private val activeEmbeddedSessions = ConcurrentHashMap<String, VirtualDisplaySession>()
     private val embeddedCollectors = ConcurrentHashMap<String, Job>()
 
@@ -409,6 +429,12 @@ class AeroDeskController(
     fun initialize() {
         AeroDiagnostics.installCrashHandler(appContext)
         AeroDiagnostics.logInfo(LogCategory.PACK_MANAGER, "AeroDesk initialized.")
+        val savedPers = _uiState.value.personalization
+        if (savedPers.lastUpdateCheckMs > 0L) {
+            _uiState.update {
+                it.copy(updateState = it.updateState.copy(lastCheckedMs = savedPers.lastUpdateCheckMs))
+            }
+        }
         networkObserver.start()
         val bootStartMs = System.currentTimeMillis()
         scope.launch {
@@ -424,6 +450,9 @@ class AeroDeskController(
 
             _uiState.update { it.copy(bootProgress = 0.75f) }
             refreshProfileAwait()
+            _uiState.value.privilegeSnapshot?.activeProvider?.let { prov ->
+                scope.launch(Dispatchers.IO) { updater.consumeRootInstallLogIfPresent(prov) }
+            }
             refreshAndroidApps()
             startTelemetryPolling()
 
@@ -434,6 +463,9 @@ class AeroDeskController(
                 delay(minSplashMs - elapsed)
             }
             _uiState.update { it.copy(isBootSplashVisible = false) }
+            if (_uiState.value.personalization.autoCheckUpdates) {
+                checkForUpdates(manual = false)
+            }
         }
     }
 
@@ -1064,11 +1096,15 @@ class AeroDeskController(
                 val stateMap = manifest.packs.associate { p ->
                     p.id to packManager.getPackState(appContext, p.id)
                 }
+                val versions = manifest.packs.mapNotNull { p ->
+                    packManager.getInstalledVersion(appContext, p.id)?.let { p.id to it }
+                }.toMap()
                 _uiState.update {
                     it.copy(
                         packManifest = manifest,
                         manifestError = null,
-                        packStates = stateMap
+                        packStates = stateMap,
+                        packInstalledVersions = versions
                     )
                 }
             }.onFailure { err ->
@@ -1100,36 +1136,180 @@ class AeroDeskController(
     }
 
     fun downloadAndVerifyPack(pack: RuntimePack) {
-        val cancelFlag = AtomicBoolean(false)
-        packCancelFlags[pack.id] = cancelFlag
-        scope.launch {
-            _uiState.update {
-                it.copy(
-                    packStatusMessages = it.packStatusMessages + (pack.id to "Checking storage & manifest...")
-                )
+        var queuePosition = -1
+        var alreadyActive = false
+        synchronized(packQueueLock) {
+            if (_uiState.value.activePackDownloadId == pack.id) {
+                alreadyActive = true
+            } else if (packDownloadQueue.any { it.id == pack.id }) {
+                queuePosition = packDownloadQueue.indexOfFirst { it.id == pack.id } + 1
+            } else {
+                packDownloadQueue.addLast(pack)
+                queuePosition = packDownloadQueue.size
             }
-            val dl = packManager.downloadPack(
-                context = appContext,
-                pack = pack,
-                isCancelled = { cancelFlag.get() },
-                onProgress = { progress ->
-                    _uiState.update { s ->
-                        s.copy(packProgress = s.packProgress + (pack.id to progress))
+            _uiState.update { it.copy(queuedPackIds = packDownloadQueue.map { p -> p.id }) }
+        }
+        if (alreadyActive) return
+
+        val activeId = _uiState.value.activePackDownloadId
+        if (activeId != null && queuePosition > 0) {
+            val msg = "Queued (#$queuePosition) — waiting for $activeId..."
+            AeroDiagnostics.logInfo(LogCategory.PACK_MANAGER, "${pack.id}: $msg")
+            _uiState.update {
+                it.copy(packStatusMessages = it.packStatusMessages + (pack.id to msg))
+            }
+        }
+        ensurePackQueueWorkerRunning()
+    }
+
+    private fun ensurePackQueueWorkerRunning() {
+        synchronized(packQueueLock) {
+            if (packQueueJob?.isActive == true) return
+            packQueueJob = scope.launch(Dispatchers.IO) {
+                while (true) {
+                    val nextPack = synchronized(packQueueLock) {
+                        val p = packDownloadQueue.removeFirstOrNull()
+                        _uiState.update {
+                            it.copy(
+                                queuedPackIds = packDownloadQueue.map { item -> item.id },
+                                activePackDownloadId = p?.id
+                            )
+                        }
+                        p
+                    } ?: break
+
+                    val cancelFlag = AtomicBoolean(false)
+                    packCancelFlags[nextPack.id] = cancelFlag
+
+                    try {
+                        _uiState.update {
+                            it.copy(
+                                packStatusMessages = it.packStatusMessages + (nextPack.id to "Checking storage & manifest...")
+                            )
+                        }
+                        val dl = packManager.downloadPack(
+                            context = appContext,
+                            pack = nextPack,
+                            isCancelled = { cancelFlag.get() },
+                            onProgress = { progress ->
+                                _uiState.update { s ->
+                                    s.copy(packProgress = s.packProgress + (nextPack.id to progress))
+                                }
+                            },
+                            onLog = { level, msg ->
+                                val lvl = when (level) {
+                                    "ERROR" -> LogLevel.ERROR
+                                    "WARN" -> LogLevel.WARN
+                                    else -> LogLevel.INFO
+                                }
+                                AeroDiagnostics.log(LogCategory.PACK_MANAGER, lvl, msg)
+                            }
+                        )
+                        if (dl.success) {
+                            val install = packManager.installDownloadedPack(
+                                context = appContext,
+                                pack = nextPack,
+                                onProgress = { progress ->
+                                    _uiState.update { s ->
+                                        s.copy(packProgress = s.packProgress + (nextPack.id to progress))
+                                    }
+                                }
+                            )
+                            AeroDiagnostics.log(
+                                LogCategory.PACK_MANAGER,
+                                if (install.success) LogLevel.INFO else LogLevel.ERROR,
+                                install.message
+                            )
+                            _uiState.update { s ->
+                                val nextCards = if (install.success) {
+                                    s.backendCards.map { card ->
+                                        val matchesPack = (nextPack.id == LinuxDevBackend.PACK_ID && card.backend.id == "linux-dev") ||
+                                            (nextPack.id == WineBackend.PACK_ID && card.backend.id == "wine-desktop")
+                                        if (matchesPack) card.copy(lastLaunchMessage = null) else card
+                                    }
+                                } else s.backendCards
+                                s.copy(
+                                    packStatusMessages = s.packStatusMessages + (nextPack.id to install.message),
+                                    packProgress = s.packProgress - nextPack.id,
+                                    backendCards = nextCards
+                                )
+                            }
+                        } else {
+                            _uiState.update { s ->
+                                s.copy(
+                                    packStatusMessages = s.packStatusMessages + (nextPack.id to dl.message),
+                                    packProgress = s.packProgress - nextPack.id
+                                )
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        val errMsg = "Pack download error: ${t.message ?: t::class.java.simpleName}"
+                        AeroDiagnostics.logError(LogCategory.PACK_MANAGER, "${nextPack.id}: $errMsg")
+                        _uiState.update { s ->
+                            s.copy(
+                                packStatusMessages = s.packStatusMessages + (nextPack.id to errMsg),
+                                packProgress = s.packProgress - nextPack.id
+                            )
+                        }
+                    } finally {
+                        packCancelFlags.remove(nextPack.id)
+                        synchronized(packQueueLock) {
+                            _uiState.update { it.copy(activePackDownloadId = null) }
+                        }
+                        refreshPackStates()
+                        refreshBackendCardsOnly()
                     }
                 }
-            )
-            if (dl.success) {
-                val install = packManager.installDownloadedPack(
+            }
+        }
+    }
+
+    fun cancelPackDownload(packId: String) {
+        var removedFromQueue = false
+        synchronized(packQueueLock) {
+            removedFromQueue = packDownloadQueue.removeAll { it.id == packId }
+            if (removedFromQueue) {
+                _uiState.update {
+                    it.copy(
+                        queuedPackIds = packDownloadQueue.map { p -> p.id },
+                        packStatusMessages = it.packStatusMessages + (packId to "Removed from download queue.")
+                    )
+                }
+            }
+        }
+        if (!removedFromQueue) {
+            packCancelFlags[packId]?.set(true)
+        }
+    }
+
+    fun importLocalPackArchive(pack: RuntimePack, uri: Uri, optionalSha256: String? = null) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val fileName = resolveDisplayName(uri)
+                _uiState.update {
+                    it.copy(
+                        packStatusMessages = it.packStatusMessages + (pack.id to "Importing '$fileName'...")
+                    )
+                }
+                val res = packManager.importLocalPack(
                     context = appContext,
+                    inputStreamFactory = { appContext.contentResolver.openInputStream(uri) },
+                    originalFileName = fileName,
                     pack = pack,
+                    expectedSha256Override = optionalSha256,
                     onProgress = { progress ->
                         _uiState.update { s ->
                             s.copy(packProgress = s.packProgress + (pack.id to progress))
                         }
                     }
                 )
+                AeroDiagnostics.log(
+                    LogCategory.PACK_MANAGER,
+                    if (res.success) LogLevel.INFO else LogLevel.ERROR,
+                    res.message
+                )
                 _uiState.update { s ->
-                    val nextCards = if (install.success) {
+                    val nextCards = if (res.success) {
                         s.backendCards.map { card ->
                             val matchesPack = (pack.id == LinuxDevBackend.PACK_ID && card.backend.id == "linux-dev") ||
                                 (pack.id == WineBackend.PACK_ID && card.backend.id == "wine-desktop")
@@ -1137,66 +1317,141 @@ class AeroDeskController(
                         }
                     } else s.backendCards
                     s.copy(
-                        packStatusMessages = s.packStatusMessages + (pack.id to install.message),
+                        packStatusMessages = s.packStatusMessages + (pack.id to res.message),
                         packProgress = s.packProgress - pack.id,
                         backendCards = nextCards
                     )
                 }
-            } else {
+            } catch (t: Throwable) {
+                val msg = "Import error: ${t.message ?: t::class.java.simpleName}"
+                AeroDiagnostics.logError(LogCategory.PACK_MANAGER, msg)
                 _uiState.update { s ->
                     s.copy(
-                        packStatusMessages = s.packStatusMessages + (pack.id to dl.message),
+                        packStatusMessages = s.packStatusMessages + (pack.id to msg),
                         packProgress = s.packProgress - pack.id
                     )
                 }
+            } finally {
+                refreshPackStates()
+                refreshBackendCardsOnly()
             }
-            packCancelFlags.remove(pack.id)
-            refreshPackStates()
-            refreshBackendCardsOnly()
         }
     }
 
-    fun cancelPackDownload(packId: String) {
-        packCancelFlags[packId]?.set(true)
-    }
-
-    fun importLocalPackArchive(pack: RuntimePack, uri: Uri, optionalSha256: String? = null) {
-        scope.launch {
-            val fileName = resolveDisplayName(uri)
+    fun checkForUpdates(manual: Boolean) {
+        if (_uiState.value.updateState.checking) return
+        scope.launch(Dispatchers.IO) {
             _uiState.update {
-                it.copy(
-                    packStatusMessages = it.packStatusMessages + (pack.id to "Importing '$fileName'...")
+                it.copy(updateState = it.updateState.copy(checking = true, error = null))
+            }
+            val s = _uiState.value
+            val installedIds = s.packStates.filterValues { it == PackInstallState.INSTALLED }.keys
+            val res = updater.checkForUpdates(
+                currentVersionName = BuildConfig.VERSION_NAME,
+                includePrereleases = s.personalization.includePrereleases,
+                bundledManifest = s.packManifest,
+                installedVersions = s.packInstalledVersions,
+                installedPackIds = installedIds,
+                etagApp = s.personalization.updateEtagApp,
+                etagPacks = s.personalization.updateEtagPacks,
+                cachedAppUpdate = s.updateState.appUpdate,
+                cachedPackUpdates = s.updateState.packUpdates
+            )
+            updatePersonalization { p ->
+                p.copy(
+                    lastUpdateCheckMs = res.checkedAtMs,
+                    updateEtagApp = res.updatedEtagApp,
+                    updateEtagPacks = res.updatedEtagPacks
                 )
             }
-            val res = packManager.importLocalPack(
-                context = appContext,
-                inputStreamFactory = { appContext.contentResolver.openInputStream(uri) },
-                originalFileName = fileName,
-                pack = pack,
-                expectedSha256Override = optionalSha256,
+            _uiState.update { cur ->
+                cur.copy(
+                    updateState = cur.updateState.copy(
+                        checking = false,
+                        appUpdate = res.appUpdate,
+                        packUpdates = res.packUpdates,
+                        error = if (manual) res.error else cur.updateState.error,
+                        lastCheckedMs = res.checkedAtMs
+                    )
+                )
+            }
+        }
+    }
+
+    fun downloadAndInstallAppUpdate(update: AppUpdateInfo) {
+        val cancelFlag = AtomicBoolean(false)
+        appUpdateCancelFlag = cancelFlag
+        scope.launch(Dispatchers.IO) {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        installStatus = "Downloading ${update.apkName}...",
+                        unknownSourcesNeeded = false
+                    )
+                )
+            }
+            val dlResult = updater.downloadAndVerifyApk(
+                update = update,
+                isCancelled = { cancelFlag.get() },
                 onProgress = { progress ->
-                    _uiState.update { s ->
-                        s.copy(packProgress = s.packProgress + (pack.id to progress))
+                    _uiState.update {
+                        it.copy(updateState = it.updateState.copy(apkDownloadProgress = progress))
                     }
                 }
             )
-            _uiState.update { s ->
-                val nextCards = if (res.success) {
-                    s.backendCards.map { card ->
-                        val matchesPack = (pack.id == LinuxDevBackend.PACK_ID && card.backend.id == "linux-dev") ||
-                            (pack.id == WineBackend.PACK_ID && card.backend.id == "wine-desktop")
-                        if (matchesPack) card.copy(lastLaunchMessage = null) else card
-                    }
-                } else s.backendCards
-                s.copy(
-                    packStatusMessages = s.packStatusMessages + (pack.id to res.message),
-                    packProgress = s.packProgress - pack.id,
-                    backendCards = nextCards
+            appUpdateCancelFlag = null
+            dlResult.onSuccess { (file, sha) ->
+                _uiState.update {
+                    it.copy(
+                        updateState = it.updateState.copy(
+                            apkDownloadProgress = null,
+                            downloadedApkPath = file.absolutePath,
+                            downloadedApkSha256 = sha,
+                            installStatus = "Verified! Starting installer..."
+                        )
+                    )
+                }
+                val provider = _uiState.value.privilegeSnapshot?.activeProvider ?: StandardProvider()
+                val outcome = updater.installVerifiedApk(file, provider)
+                _uiState.update {
+                    it.copy(
+                        updateState = it.updateState.copy(
+                            installStatus = outcome.message,
+                            unknownSourcesNeeded = outcome.needsUnknownSourcesPermission
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        updateState = it.updateState.copy(
+                            apkDownloadProgress = null,
+                            installStatus = err.message ?: "Update download failed."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun installDownloadedAppUpdate() {
+        val path = _uiState.value.updateState.downloadedApkPath ?: return
+        scope.launch(Dispatchers.IO) {
+            val provider = _uiState.value.privilegeSnapshot?.activeProvider ?: StandardProvider()
+            val outcome = updater.installVerifiedApk(File(path), provider)
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        installStatus = outcome.message,
+                        unknownSourcesNeeded = outcome.needsUnknownSourcesPermission
+                    )
                 )
             }
-            refreshPackStates()
-            refreshBackendCardsOnly()
         }
+    }
+
+    fun cancelAppUpdateDownload() {
+        appUpdateCancelFlag?.set(true)
     }
 
     fun openUrlInBrowser(url: String) {
@@ -2530,7 +2785,10 @@ class AeroDeskController(
             val priv = s.privilegeSnapshot
             val wineBackend = backends.filterIsInstance<WineBackend>().firstOrNull()
             val wineDiag = wineBackend?.probeDiagnostics()
+            // Thread-safe, idempotent native X11 library probe so idle self-check reports real status
+            val x11LibOk = nativeX11Engine.ensureLibraryLoaded()
             val x11 = nativeX11Engine.status.value
+            _uiState.update { it.copy(x11Status = x11) }
             val linuxInstalled = packManager.getInstalledPackDir(appContext, LinuxDevBackend.PACK_ID) != null
             val linuxRunning = backends.filterIsInstance<LinuxDevBackend>().firstOrNull()?.isRunning() == true
             val manifestWine = s.packManifest?.packs?.firstOrNull { it.id == WineBackend.PACK_ID }
@@ -2613,8 +2871,8 @@ class AeroDeskController(
                 add(
                     HealthCheckItem(
                         "libXlorie.so",
-                        if (x11.libraryLoaded) HealthStatus.OK else HealthStatus.FAIL,
-                        if (x11.libraryLoaded) "Loaded (arm64-v8a)" else (x11.lastError ?: "Not loaded")
+                        if (x11LibOk && x11.libraryLoaded) HealthStatus.OK else HealthStatus.FAIL,
+                        if (x11LibOk && x11.libraryLoaded) "Loaded (arm64-v8a)" else (x11.lastError ?: "Load failed")
                     )
                 )
                 add(

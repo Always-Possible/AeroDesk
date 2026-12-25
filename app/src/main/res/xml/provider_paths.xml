@@ -2,5 +2,6 @@
 <paths>
     <external-path name="external_files" path="." />
     <files-path name="app_files" path="." />
+    <files-path name="aerodesk_updates" path="updates/" />
     <cache-path name="app_cache" path="." />
 </paths>

@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.StatFs
 import android.system.Os
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -15,10 +16,19 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
+
+data class FileDownloadResult(
+    val success: Boolean,
+    val file: File?,
+    val message: String,
+    val cancelled: Boolean = false,
+    val attemptsUsed: Int = 1
+)
 
 /**
  * Parses AeroDesk runtime pack manifests, performs resumable HTTP(S) downloads,
@@ -198,129 +208,283 @@ class PackManager {
         }
     }
 
+    suspend fun downloadFileResumable(
+        url: String,
+        destFile: File,
+        expectedSizeBytes: Long = -1L,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (PackProgress) -> Unit = {},
+        onLog: (level: String, message: String) -> Unit = { _, _ -> }
+    ): FileDownloadResult = withContext(Dispatchers.IO) {
+        try {
+            destFile.parentFile?.mkdirs()
+            val partFile = File(destFile.parentFile, "${destFile.name}.part")
+            val maxAttempts = RETRY_DELAYS_MS.size + 1
+            var resetFromZeroOn416Done = false
+            var lastError = "Download failed"
+            var attempt = 1
+
+            while (attempt <= maxAttempts) {
+                if (isCancelled()) {
+                    return@withContext FileDownloadResult(
+                        success = false,
+                        file = null,
+                        message = "Download cancelled (partial file kept for resume).",
+                        cancelled = true,
+                        attemptsUsed = attempt
+                    )
+                }
+
+                var existingBytes = if (partFile.exists()) partFile.length() else 0L
+                var conn: HttpURLConnection? = null
+                var shouldRetry = false
+                var immediateRetry = false
+
+                try {
+                    if (attempt > 1) {
+                        onProgress(
+                            PackProgress(
+                                bytesRead = existingBytes,
+                                totalBytes = expectedSizeBytes,
+                                bytesPerSec = 0L,
+                                phase = "Retrying ($attempt/$maxAttempts)"
+                            )
+                        )
+                    } else if (existingBytes > 0L) {
+                        onLog("INFO", "Resuming ${destFile.name} from $existingBytes bytes...")
+                    }
+
+                    conn = openFollowingRedirects(url, existingBytes)
+                    if (conn == null) {
+                        lastError = "Unable to resolve redirect chain for $url"
+                        shouldRetry = true
+                    } else {
+                        val code = conn.responseCode
+                        when {
+                            code == 416 && existingBytes > 0L && !resetFromZeroOn416Done -> {
+                                onLog("WARN", "Server returned HTTP 416 for ${destFile.name}; resetting partial file and restarting from byte 0.")
+                                runCatching { partFile.delete() }
+                                resetFromZeroOn416Done = true
+                                immediateRetry = true
+                            }
+                            code == HttpURLConnection.HTTP_OK || code == HttpURLConnection.HTTP_PARTIAL -> {
+                                val append = code == HttpURLConnection.HTTP_PARTIAL && existingBytes > 0L
+                                if (!append) {
+                                    if (existingBytes > 0L) {
+                                        onLog("INFO", "Server ignored Range header (HTTP 200); restarting ${destFile.name} from byte 0.")
+                                    }
+                                    existingBytes = 0L
+                                }
+
+                                val contentLen = conn.contentLengthLong
+                                val totalBytes = when {
+                                    contentLen > 0L -> existingBytes + contentLen
+                                    expectedSizeBytes > 0L -> expectedSizeBytes
+                                    else -> -1L
+                                }
+                                val buffer = ByteArray(32768)
+                                var downloaded = existingBytes
+                                var windowBytes = 0L
+                                var windowStartNs = System.nanoTime()
+
+                                conn.inputStream.use { input ->
+                                    FileOutputStream(partFile, append).use { output ->
+                                        while (true) {
+                                            if (isCancelled()) {
+                                                return@withContext FileDownloadResult(
+                                                    success = false,
+                                                    file = null,
+                                                    message = "Download cancelled (partial file kept for resume).",
+                                                    cancelled = true,
+                                                    attemptsUsed = attempt
+                                                )
+                                            }
+                                            val read = input.read(buffer)
+                                            if (read <= 0) break
+                                            output.write(buffer, 0, read)
+                                            downloaded += read
+                                            windowBytes += read
+
+                                            val nowNs = System.nanoTime()
+                                            val elapsedNs = nowNs - windowStartNs
+                                            if (elapsedNs >= 250_000_000L) {
+                                                val speed = (windowBytes * 1_000_000_000L) / elapsedNs.coerceAtLeast(1L)
+                                                onProgress(
+                                                    PackProgress(
+                                                        bytesRead = downloaded,
+                                                        totalBytes = totalBytes,
+                                                        bytesPerSec = speed,
+                                                        phase = "Downloading"
+                                                    )
+                                                )
+                                                windowBytes = 0L
+                                                windowStartNs = nowNs
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (destFile.exists()) destFile.delete()
+                                if (!partFile.renameTo(destFile)) {
+                                    partFile.copyTo(destFile, overwrite = true)
+                                    partFile.delete()
+                                }
+
+                                onProgress(PackProgress(downloaded, downloaded, 0L, "Downloaded"))
+                                return@withContext FileDownloadResult(
+                                    success = true,
+                                    file = destFile,
+                                    message = "Downloaded ${destFile.name} ($downloaded bytes).",
+                                    attemptsUsed = attempt
+                                )
+                            }
+                            code == 408 || code == 429 || code in 500..599 -> {
+                                lastError = "Server error HTTP $code"
+                                shouldRetry = true
+                            }
+                            else -> {
+                                val msg = "Download failed with HTTP $code from $url"
+                                onLog("ERROR", msg)
+                                return@withContext FileDownloadResult(
+                                    success = false,
+                                    file = null,
+                                    message = msg,
+                                    attemptsUsed = attempt
+                                )
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    val friendly = when (t) {
+                        is UnknownHostException -> "DNS lookup failed (${t.message ?: "no internet or host unreachable"})"
+                        is java.net.SocketTimeoutException -> "Connection timed out (${t.message ?: "slow link"})"
+                        else -> "${t::class.java.simpleName}: ${t.message ?: "network error"}"
+                    }
+                    lastError = friendly
+                    shouldRetry = true
+                } finally {
+                    runCatching { conn?.disconnect() }
+                }
+
+                if (immediateRetry) {
+                    continue
+                }
+
+                if (shouldRetry && attempt < maxAttempts) {
+                    val delayMs = RETRY_DELAYS_MS[attempt - 1]
+                    onLog(
+                        "WARN",
+                        "Download interrupted for ${destFile.name} (attempt $attempt/$maxAttempts): $lastError. Retrying in ${delayMs / 1000}s..."
+                    )
+                    val steps = (delayMs / 250L).coerceAtLeast(1L)
+                    for (step in 0 until steps) {
+                        if (isCancelled()) {
+                            return@withContext FileDownloadResult(
+                                success = false,
+                                file = null,
+                                message = "Download cancelled (partial file kept for resume).",
+                                cancelled = true,
+                                attemptsUsed = attempt
+                            )
+                        }
+                        delay(250L)
+                    }
+                    attempt++
+                } else {
+                    break
+                }
+            }
+
+            val finalMsg = "Download failed after $attempt attempt(s): $lastError"
+            onLog("ERROR", finalMsg)
+            FileDownloadResult(
+                success = false,
+                file = null,
+                message = finalMsg,
+                attemptsUsed = attempt
+            )
+        } catch (t: Throwable) {
+            val msg = "Download error: ${t.message ?: t::class.java.simpleName}"
+            onLog("ERROR", msg)
+            FileDownloadResult(success = false, file = null, message = msg)
+        }
+    }
+
     suspend fun downloadPack(
         context: Context,
         pack: RuntimePack,
         isCancelled: () -> Boolean = { false },
-        onProgress: (PackProgress) -> Unit = {}
+        onProgress: (PackProgress) -> Unit = {},
+        onLog: (level: String, message: String) -> Unit = { _, _ -> }
     ): PackDownloadResult = withContext(Dispatchers.IO) {
-        if (isPlaceholderHash(pack.sha256) || isPlaceholderUrl(pack.url)) {
-            return@withContext PackDownloadResult(
-                success = false,
-                archiveFile = null,
-                message = "Placeholder URL/hash (${pack.sha256}): hosted Milestone 2 archive is not published yet. Use 'Import Local Pack' for offline testing."
-            )
-        }
-
-        val (enoughSpace, availMb) = checkFreeSpaceForPack(context, pack.approxSizeMb, pack.minFreeSpaceMb)
-        if (!enoughSpace) {
-            val neededMb = if (pack.minFreeSpaceMb > 0L) {
-                pack.minFreeSpaceMb
-            } else {
-                (pack.approxSizeMb * SAFETY_SPACE_MULTIPLIER).toLong()
-            }
-            return@withContext PackDownloadResult(
-                success = false,
-                archiveFile = null,
-                message = "Insufficient storage: ${availMb} MB free, need ~${neededMb} MB."
-            )
-        }
-
-        val safeId = sanitizePackId(pack.id)
-        val ext = detectArchiveExt(pack.url)
-        val partFile = File(stagingDir(context), "$safeId.$ext.part")
-        val finalFile = File(stagingDir(context), "$safeId.$ext")
-
-        var existingBytes = if (partFile.exists()) partFile.length() else 0L
-        val conn = openFollowingRedirects(pack.url, existingBytes)
-            ?: return@withContext PackDownloadResult(false, null, "Failed to connect to ${pack.url}")
-
         try {
-            val code = conn.responseCode
-            val append = code == HttpURLConnection.HTTP_PARTIAL && existingBytes > 0L
-            if (code !in listOf(HttpURLConnection.HTTP_OK, HttpURLConnection.HTTP_PARTIAL)) {
+            if (isPlaceholderHash(pack.sha256) || isPlaceholderUrl(pack.url)) {
                 return@withContext PackDownloadResult(
                     success = false,
                     archiveFile = null,
-                    message = "Download failed with HTTP $code from ${pack.url}"
+                    message = "Placeholder URL/hash (${pack.sha256}): hosted Milestone 2 archive is not published yet. Use 'Import Local Pack' for offline testing."
                 )
             }
-            if (!append) {
-                existingBytes = 0L
-            }
 
-            val contentLen = conn.contentLengthLong
-            val totalBytes = when {
-                contentLen > 0L -> existingBytes + contentLen
-                pack.sizeBytes > 0L -> pack.sizeBytes
-                else -> -1L
-            }
-            val buffer = ByteArray(32768)
-            var downloaded = existingBytes
-            var windowBytes = 0L
-            var windowStartNs = System.nanoTime()
-
-            conn.inputStream.use { input ->
-                FileOutputStream(partFile, append).use { output ->
-                    while (true) {
-                        if (isCancelled()) {
-                            return@withContext PackDownloadResult(
-                                success = false,
-                                archiveFile = null,
-                                message = "Download cancelled (partial file kept for resume)."
-                            )
-                        }
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        windowBytes += read
-
-                        val nowNs = System.nanoTime()
-                        val elapsedNs = nowNs - windowStartNs
-                        if (elapsedNs >= 250_000_000L) {
-                            val speed = (windowBytes * 1_000_000_000L) / elapsedNs.coerceAtLeast(1L)
-                            onProgress(
-                                PackProgress(
-                                    bytesRead = downloaded,
-                                    totalBytes = totalBytes,
-                                    bytesPerSec = speed,
-                                    phase = "Downloading"
-                                )
-                            )
-                            windowBytes = 0L
-                            windowStartNs = nowNs
-                        }
-                    }
+            val (enoughSpace, availMb) = checkFreeSpaceForPack(context, pack.approxSizeMb, pack.minFreeSpaceMb)
+            if (!enoughSpace) {
+                val neededMb = if (pack.minFreeSpaceMb > 0L) {
+                    pack.minFreeSpaceMb
+                } else {
+                    (pack.approxSizeMb * SAFETY_SPACE_MULTIPLIER).toLong()
                 }
+                val msg = "Insufficient storage: ${availMb} MB free, need ~${neededMb} MB."
+                onLog("ERROR", msg)
+                return@withContext PackDownloadResult(
+                    success = false,
+                    archiveFile = null,
+                    message = msg
+                )
             }
 
-            if (finalFile.exists()) finalFile.delete()
-            if (!partFile.renameTo(finalFile)) {
-                partFile.copyTo(finalFile, overwrite = true)
-                partFile.delete()
+            val safeId = sanitizePackId(pack.id)
+            val ext = detectArchiveExt(pack.url)
+            val finalFile = File(stagingDir(context), "$safeId.$ext")
+
+            onLog("INFO", "Starting resumable download for ${pack.id} (${pack.version.ifBlank { "latest" }})...")
+            val dl = downloadFileResumable(
+                url = pack.url,
+                destFile = finalFile,
+                expectedSizeBytes = pack.sizeBytes,
+                isCancelled = isCancelled,
+                onProgress = onProgress,
+                onLog = onLog
+            )
+            if (!dl.success || dl.file == null) {
+                return@withContext PackDownloadResult(
+                    success = false,
+                    archiveFile = null,
+                    message = dl.message
+                )
             }
 
-            onProgress(PackProgress(downloaded, downloaded, 0L, "Verifying SHA-256"))
-            val verify = verifyBeforeUnpack(finalFile, pack)
+            onProgress(PackProgress(dl.file.length(), dl.file.length(), 0L, "Verifying SHA-256"))
+            val verify = verifyBeforeUnpack(dl.file, pack)
             if (!verify.verified) {
-                finalFile.delete()
+                dl.file.delete()
+                onLog("ERROR", verify.reason)
                 return@withContext PackDownloadResult(false, null, verify.reason)
             }
 
+            onLog("INFO", "SHA-256 verified for ${pack.id}: ${verify.actualSha256?.take(12)}...")
             PackDownloadResult(
                 success = true,
-                archiveFile = finalFile,
+                archiveFile = dl.file,
                 message = "Downloaded and verified ${pack.id} (${verify.actualSha256?.take(12)}...)"
             )
         } catch (t: Throwable) {
+            val msg = "Download error: ${t.message ?: t::class.java.simpleName}"
+            onLog("ERROR", msg)
             PackDownloadResult(
                 success = false,
                 archiveFile = null,
-                message = "Download error: ${t.message ?: t::class.java.simpleName}"
+                message = msg
             )
-        } finally {
-            conn.disconnect()
         }
     }
 
@@ -810,8 +974,8 @@ class PackManager {
         repeat(6) {
             val parsed = URL(currentUrl)
             val conn = (parsed.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 45_000
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "AeroDesk")
                 if (resumeFromBytes > 0L) {
@@ -846,6 +1010,9 @@ class PackManager {
     companion object {
         private const val BYTES_PER_MB = 1024L * 1024L
         private const val SAFETY_SPACE_MULTIPLIER = 2.2
+        private const val CONNECT_TIMEOUT_MS = 30_000
+        private const val READ_TIMEOUT_MS = 60_000
+        private val RETRY_DELAYS_MS = longArrayOf(2_000L, 4_000L, 8_000L, 12_000L, 16_000L)
         private const val MARKER_FILE = ".aerodesk_installed"
         private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
     }

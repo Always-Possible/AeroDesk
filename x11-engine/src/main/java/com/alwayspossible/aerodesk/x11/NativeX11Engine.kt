@@ -74,7 +74,17 @@ class NativeX11Engine(
                     log("INFO", "Loaded native ARM64 libXlorie.so successfully.")
                     true
                 } catch (err: Throwable) {
-                    val msg = "libXlorie.so unavailable: ${err.message ?: err.javaClass.simpleName}"
+                    val nativeDirPath = appContext.applicationInfo?.nativeLibraryDir
+                    val dirListing = runCatching {
+                        if (nativeDirPath.isNullOrBlank()) "nativeLibraryDir=null"
+                        else {
+                            val d = File(nativeDirPath)
+                            val files = d.listFiles()?.joinToString(", ") { "${it.name} (${it.length()}B)" }
+                                ?: "unreadable/empty"
+                            "nativeLibraryDir=$nativeDirPath [$files]"
+                        }
+                    }.getOrDefault("nativeLibraryDir=error")
+                    val msg = "libXlorie.so unavailable (${err::class.java.simpleName}: ${err.message ?: "unknown"}). $dirListing"
                     nativeLoadError = msg
                     _status.update { it.copy(libraryLoaded = false, lastError = msg) }
                     log("ERROR", msg)

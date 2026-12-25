@@ -87,6 +87,7 @@ fun Taskbar(
     onFocusX11Window: (String) -> Unit = {},
     onCloseX11Window: (String) -> Unit = {},
     onToggleX11Keyboard: () -> Unit = {},
+    hasUpdateAvailable: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAeroPalette.current
@@ -287,11 +288,21 @@ fun Taskbar(
                             hoverBg = palette.hoverBg,
                             onClick = { onClickTaskbarApp(kind) }
                         ) {
-                            AeroGlyphIcon(
-                                glyph = kind.glyph,
-                                size = 19.dp,
-                                accent = palette.accent
-                            )
+                            Box {
+                                AeroGlyphIcon(
+                                    glyph = kind.glyph,
+                                    size = 19.dp,
+                                    accent = palette.accent
+                                )
+                                if (kind == WindowKind.SETTINGS && hasUpdateAvailable) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(6.dp)
+                                            .background(palette.accent, androidx.compose.foundation.shape.CircleShape)
+                                    )
+                                }
+                            }
                         }
                     }
 

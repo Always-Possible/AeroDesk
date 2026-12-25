@@ -437,9 +437,16 @@ fun AppsAndRuntimesScreen(
                                 archivePicker.launch(arrayOf("application/*", "*/*"))
                             }
                         )
+                        val queuePos = state.queuedPackIds.indexOf(pack.id)
                         if (progress != null) {
                             AeroOutlinedButton(
                                 text = "Cancel",
+                                textColor = palette.amber,
+                                onClick = { controller.cancelPackDownload(pack.id) }
+                            )
+                        } else if (queuePos >= 0) {
+                            AeroOutlinedButton(
+                                text = "Queued (#${queuePos + 1})",
                                 textColor = palette.amber,
                                 onClick = { controller.cancelPackDownload(pack.id) }
                             )
