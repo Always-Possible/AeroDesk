@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.DashboardCustomize
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Search
@@ -59,6 +60,7 @@ import com.alwayspossible.aerodesk.state.TaskbarSearchMode
 import com.alwayspossible.aerodesk.state.WindowKind
 import com.alwayspossible.aerodesk.ui.theme.AeroSansFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
+import com.alwayspossible.aerodesk.x11.X11WindowInfo
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -80,6 +82,11 @@ fun Taskbar(
     onToggleQuickSettings: () -> Unit,
     onToggleCalendar: () -> Unit,
     onShowDesktop: () -> Unit,
+    x11Windows: List<X11WindowInfo> = emptyList(),
+    focusedX11WindowId: String? = null,
+    onFocusX11Window: (String) -> Unit = {},
+    onCloseX11Window: (String) -> Unit = {},
+    onToggleX11Keyboard: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAeroPalette.current
@@ -301,6 +308,41 @@ fun Taskbar(
                                 glyph = WindowKind.ANDROID_EMBEDDED.glyph,
                                 size = 18.dp,
                                 accent = palette.green
+                            )
+                        }
+                    }
+
+                    // Mapped rootless native X11 Win32 windows
+                    x11Windows.forEach { xWin ->
+                        val isFocused = xWin.id == focusedX11WindowId
+                        TaskbarButton(
+                            active = isFocused,
+                            hasIndicator = true,
+                            accent = Color(0xFF7C3AED),
+                            hoverBg = palette.hoverBg,
+                            onClick = { onFocusX11Window(xWin.id) }
+                        ) {
+                            AeroGlyphIcon(
+                                glyph = WindowKind.WINE_APP.glyph,
+                                size = 18.dp,
+                                accent = Color(0xFF7C3AED)
+                            )
+                        }
+                    }
+
+                    if (x11Windows.isNotEmpty()) {
+                        TaskbarButton(
+                            active = false,
+                            hasIndicator = false,
+                            accent = palette.accent,
+                            hoverBg = palette.hoverBg,
+                            onClick = onToggleX11Keyboard
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Keyboard,
+                                contentDescription = "Toggle Keyboard for Windows App",
+                                tint = palette.textPrimary,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }

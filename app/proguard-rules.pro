@@ -1,7 +1,11 @@
 # AeroDesk ProGuard / R8 rules (Always Possible)
 
-# Preserve AeroDesk app, profiler, privilege bridge, host bridge, backend stubs, and manifests
+# Preserve AeroDesk app, profiler, privilege bridge, host bridge, backend stubs, manifests, and native X11 JNI
 -keep class com.alwayspossible.aerodesk.** { *; }
+-keep class com.termux.x11.** { *; }
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
 -keep class com.alwayspossible.aerodesk.hostbridge.vd.VdDaemon { *; }
 -keep class com.alwayspossible.aerodesk.hostbridge.vd.VirtualDisplaySession { *; }
 -keep class androidx.core.content.FileProvider { *; }

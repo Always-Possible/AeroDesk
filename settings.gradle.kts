@@ -24,5 +24,6 @@ include(
     ":privilege-bridge",
     ":host-bridge",
     ":backend-api",
-    ":runtime-manifests"
+    ":runtime-manifests",
+    ":x11-engine"
 )

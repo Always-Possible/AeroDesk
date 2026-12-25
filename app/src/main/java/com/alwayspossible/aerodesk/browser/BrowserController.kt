@@ -309,7 +309,6 @@ class BrowserController(
         } else {
             val label = when {
                 normalized.contains("127.0.0.1:8443") || normalized.contains("localhost:8443") -> "code-server"
-                normalized.contains("127.0.0.1:6080") || normalized.contains("localhost:6080") -> "Wine Desktop"
                 else -> normalized.removePrefix("https://").removePrefix("http://").substringBefore('/')
             }
             val active = _state.value.activeTab

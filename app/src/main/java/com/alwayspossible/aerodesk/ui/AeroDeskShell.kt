@@ -7,18 +7,25 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,10 +40,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.alwayspossible.aerodesk.x11.NativeX11SurfaceView
 import kotlinx.coroutines.delay
 import com.alwayspossible.aerodesk.state.AeroDeskController
 import com.alwayspossible.aerodesk.state.SettingsCategory
@@ -67,7 +81,8 @@ import com.alwayspossible.aerodesk.ui.screens.SettingsScreen
 import com.alwayspossible.aerodesk.ui.screens.TaskManagerScreen
 import com.alwayspossible.aerodesk.ui.screens.TerminalScreen
 import com.alwayspossible.aerodesk.ui.screens.VsCodeWindowScreen
-import com.alwayspossible.aerodesk.ui.screens.WineAppWindowScreen
+import com.alwayspossible.aerodesk.ui.theme.AeroSansFamily
+import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
 import java.io.File
 
 @Composable
@@ -83,11 +98,19 @@ fun AeroDeskShell(
 
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     var backHintVisible by remember { mutableStateOf(false) }
+    var x11SurfaceViewRef by remember { mutableStateOf<NativeX11SurfaceView?>(null) }
 
     LaunchedEffect(backHintVisible) {
         if (backHintVisible) {
             delay(2_200L)
             backHintVisible = false
+        }
+    }
+
+    LaunchedEffect(state.wineStatusToast) {
+        if (state.wineStatusToast != null) {
+            delay(3_200L)
+            controller.clearWineToast()
         }
     }
 
@@ -160,107 +183,179 @@ fun AeroDeskShell(
                             onCreateDesktopTextDoc = { controller.createDesktopTextDocument() }
                         )
 
-                        // Floating / Maximized / Snapped Windows
-                        state.windows.sortedBy { it.zIndex }.forEach { window ->
-                            val isMainBrowser = window.kind == WindowKind.BROWSER && window.standaloneWebApp == null
-                            val isWineApp = window.kind == WindowKind.WINE_APP
-                            var wineKeyboardOpen by remember(window.id) { mutableStateOf(false) }
-                            var wineLogOpen by remember(window.id) { mutableStateOf(false) }
-                            WindowFrame(
-                                window = window,
-                                isFocused = window.id == focusedWindowId,
-                                workWidthDp = workW,
-                                workHeightDp = workH,
-                                onFocus = { controller.focusWindow(window.id) },
-                                onClose = { controller.closeWindow(window.id) },
-                                onMinimize = { controller.toggleMinimize(window.id) },
-                                onMaximize = { controller.toggleMaximize(window.id) },
-                                onSnap = { layout -> controller.snapWindow(window.id, layout, workW, workH) },
-                                onMove = { dx, dy -> controller.moveWindow(window.id, dx, dy, workW, workH) },
-                                onResize = { dw, dh -> controller.resizeWindow(window.id, dw, dh, workW, workH) },
-                                titleBarHeightDp = if (isMainBrowser) 34f else 32f,
-                                headerContent = if (isMainBrowser) {
-                                    { AeroBrowserTabStrip(browserController = controller.browserController) }
-                                } else {
-                                    null
+                        // Floating / Maximized / Snapped Windows (Wine Win32 apps render rootless via Native X11 below)
+                        state.windows
+                            .filterNot { it.kind == WindowKind.WINE_APP }
+                            .sortedBy { it.zIndex }
+                            .forEach { window ->
+                                val isMainBrowser = window.kind == WindowKind.BROWSER && window.standaloneWebApp == null
+                                WindowFrame(
+                                    window = window,
+                                    isFocused = window.id == focusedWindowId,
+                                    workWidthDp = workW,
+                                    workHeightDp = workH,
+                                    onFocus = { controller.focusWindow(window.id) },
+                                    onClose = { controller.closeWindow(window.id) },
+                                    onMinimize = { controller.toggleMinimize(window.id) },
+                                    onMaximize = { controller.toggleMaximize(window.id) },
+                                    onSnap = { layout -> controller.snapWindow(window.id, layout, workW, workH) },
+                                    onMove = { dx, dy -> controller.moveWindow(window.id, dx, dy, workW, workH) },
+                                    onResize = { dw, dh -> controller.resizeWindow(window.id, dw, dh, workW, workH) },
+                                    titleBarHeightDp = if (isMainBrowser) 34f else 32f,
+                                    headerContent = if (isMainBrowser) {
+                                        { AeroBrowserTabStrip(browserController = controller.browserController) }
+                                    } else {
+                                        null
+                                    }
+                                ) {
+                                    when (window.kind) {
+                                        WindowKind.EXPLORER -> FileExplorerScreen(state = state, controller = controller)
+                                        WindowKind.BROWSER -> AeroBrowserScreen(
+                                            controller = controller,
+                                            standaloneWebApp = window.standaloneWebApp
+                                        )
+                                        WindowKind.VS_CODE -> VsCodeWindowScreen(
+                                            state = state,
+                                            controller = controller
+                                        )
+                                        WindowKind.WINE_APP -> Unit
+                                        WindowKind.NOTEPAD -> AeroNotepadScreen(
+                                            controller = controller,
+                                            pendingOpenFile = state.pendingNotepadFilePath?.let { File(it) },
+                                            onPendingFileConsumed = { controller.clearPendingNotepadFile() }
+                                        )
+                                        WindowKind.MUSIC -> AeroMusicScreen(controller = controller)
+                                        WindowKind.TERMINAL -> TerminalScreen(state = state, controller = controller)
+                                        WindowKind.TASK_MANAGER -> TaskManagerScreen(state = state, controller = controller)
+                                        WindowKind.SETTINGS -> SettingsScreen(state = state, controller = controller)
+                                        WindowKind.APPS_RUNTIMES -> AppsAndRuntimesScreen(state = state, controller = controller)
+                                        WindowKind.ABOUT -> AboutScreen()
+                                        WindowKind.ANDROID_EMBEDDED -> EmbeddedAppScreen(
+                                            session = controller.getEmbeddedSession(window.embeddedSessionId),
+                                            controller = controller
+                                        )
+                                    }
+                                }
+                            }
+
+                        // Option A: Transparent Rootless Native X11 Overlay (strictly above wallpaper/desktop, below Taskbar/Start Menu)
+                        val x11OverlayActive = state.x11Status.serverRunning || state.x11Windows.isNotEmpty()
+                        if (x11OverlayActive) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    NativeX11SurfaceView(ctx, controller.nativeX11Engine).also { view ->
+                                        x11SurfaceViewRef = view
+                                        view.updateMappedWindows(state.x11Windows)
+                                    }
                                 },
-                                titleBarActions = if (isWineApp) {
-                                    {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clickable { wineLogOpen = !wineLogOpen },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.BugReport,
-                                                contentDescription = "View Log",
-                                                tint = if (wineLogOpen) {
-                                                    com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette.current.amber
-                                                } else {
-                                                    com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette.current.textSecondary
-                                                },
-                                                modifier = Modifier.size(14.dp)
+                                update = { view ->
+                                    x11SurfaceViewRef = view
+                                    view.updateMappedWindows(state.x11Windows)
+                                },
+                                onRelease = {
+                                    x11SurfaceViewRef = null
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+
+                            // Hybrid Style 2: Slim 28 dp Fluent dark glass title strip ONLY for undecorated Win32 windows.
+                            // Style 1 (decorated == true) renders zero extra AeroDesk frame/titlebar around the native window.
+                            val density = LocalDensity.current
+                            val palette = LocalAeroPalette.current
+                            val stripHeightPx = with(density) { 28.dp.roundToPx() }
+                            state.x11Windows
+                                .filter { !it.decorated }
+                                .forEach { xWin ->
+                                    val barW = with(density) { xWin.width.coerceAtLeast(120).toDp() }
+                                    val barY = (xWin.y - stripHeightPx).coerceAtLeast(0)
+                                    val barX = xWin.x.coerceAtLeast(0)
+                                    Row(
+                                        modifier = Modifier
+                                            .offset { IntOffset(barX, barY) }
+                                            .width(barW)
+                                            .height(28.dp)
+                                            .background(
+                                                color = Color(0xE61A1D26),
+                                                shape = RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp)
                                             )
-                                        }
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (state.focusedX11WindowId == xWin.id) {
+                                                    palette.accent.copy(alpha = 0.7f)
+                                                } else {
+                                                    Color(0xFF31374A)
+                                                },
+                                                shape = RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp)
+                                            )
+                                            .pointerInput(xWin.id) {
+                                                detectDragGestures { change, dragAmount ->
+                                                    change.consume()
+                                                    controller.nativeX11Engine.sendMouseEvent(
+                                                        x = xWin.x + 20f + dragAmount.x,
+                                                        y = xWin.y + 8f + dragAmount.y,
+                                                        button = 1,
+                                                        down = true
+                                                    )
+                                                    controller.nativeX11Engine.sendMouseEvent(
+                                                        x = xWin.x + 20f + dragAmount.x,
+                                                        y = xWin.y + 8f + dragAmount.y,
+                                                        button = 1,
+                                                        down = false
+                                                    )
+                                                }
+                                            }
+                                            .clickable { controller.focusX11Window(xWin.id) }
+                                            .padding(start = 10.dp, end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = xWin.title.ifBlank { "Windows App" },
+                                            color = Color(0xFFF3F4F6),
+                                            fontFamily = AeroSansFamily,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
                                         Box(
                                             modifier = Modifier
-                                                .size(28.dp)
-                                                .clickable { wineKeyboardOpen = !wineKeyboardOpen },
+                                                .size(22.dp)
+                                                .clickable { controller.closeX11Window(xWin.id) },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Keyboard,
-                                                contentDescription = "Keyboard",
-                                                tint = if (wineKeyboardOpen) {
-                                                    com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette.current.accent
-                                                } else {
-                                                    com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette.current.textPrimary
-                                                },
-                                                modifier = Modifier.size(14.dp)
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Close",
+                                                tint = Color(0xFFD1D5DB),
+                                                modifier = Modifier.size(13.dp)
                                             )
                                         }
                                     }
-                                } else {
-                                    null
                                 }
+                        }
+
+                        // Non-blocking Wine / X11 status toast pill
+                        val toastMsg = state.wineStatusToast
+                        if (toastMsg != null) {
+                            val palette = LocalAeroPalette.current
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.flyoutBg,
+                                border = BorderStroke(1.dp, palette.glassTopRim),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 10.dp)
+                                    .clickable { controller.clearWineToast() }
                             ) {
-                                when (window.kind) {
-                                    WindowKind.EXPLORER -> FileExplorerScreen(state = state, controller = controller)
-                                    WindowKind.BROWSER -> AeroBrowserScreen(
-                                        controller = controller,
-                                        standaloneWebApp = window.standaloneWebApp
-                                    )
-                                    WindowKind.VS_CODE -> VsCodeWindowScreen(
-                                        state = state,
-                                        controller = controller
-                                    )
-                                    WindowKind.WINE_APP -> WineAppWindowScreen(
-                                        state = state,
-                                        controller = controller,
-                                        windowTitle = window.title,
-                                        targetExePath = window.wineExePath,
-                                        keyboardToolbarOpen = wineKeyboardOpen,
-                                        logOverlayOpen = wineLogOpen,
-                                        onDismissLogOverlay = { wineLogOpen = false },
-                                        onCloseKeyboardToolbar = { wineKeyboardOpen = false }
-                                    )
-                                    WindowKind.NOTEPAD -> AeroNotepadScreen(
-                                        controller = controller,
-                                        pendingOpenFile = state.pendingNotepadFilePath?.let { File(it) },
-                                        onPendingFileConsumed = { controller.clearPendingNotepadFile() }
-                                    )
-                                    WindowKind.MUSIC -> AeroMusicScreen(controller = controller)
-                                    WindowKind.TERMINAL -> TerminalScreen(state = state, controller = controller)
-                                    WindowKind.TASK_MANAGER -> TaskManagerScreen(state = state, controller = controller)
-                                    WindowKind.SETTINGS -> SettingsScreen(state = state, controller = controller)
-                                    WindowKind.APPS_RUNTIMES -> AppsAndRuntimesScreen(state = state, controller = controller)
-                                    WindowKind.ABOUT -> AboutScreen()
-                                    WindowKind.ANDROID_EMBEDDED -> EmbeddedAppScreen(
-                                        session = controller.getEmbeddedSession(window.embeddedSessionId),
-                                        controller = controller
-                                    )
-                                }
+                                Text(
+                                    text = toastMsg,
+                                    color = palette.textPrimary,
+                                    fontFamily = AeroSansFamily,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
                             }
                         }
                     }
@@ -273,6 +368,11 @@ fun AeroDeskShell(
                         taskViewOpen = state.taskViewOpen,
                         telemetry = state.telemetry,
                         networkStatus = state.networkStatus,
+                        x11Windows = state.x11Windows,
+                        focusedX11WindowId = state.focusedX11WindowId,
+                        onFocusX11Window = { id -> controller.focusX11Window(id) },
+                        onCloseX11Window = { id -> controller.closeX11Window(id) },
+                        onToggleX11Keyboard = { x11SurfaceViewRef?.toggleSoftKeyboard() },
                         onToggleStartMenu = { focusSearch -> controller.toggleStartMenu(focusSearch) },
                         onToggleTaskView = { controller.toggleTaskView() },
                         onClickTaskbarApp = { kind -> controller.focusOrToggleWindowFromTaskbar(kind) },

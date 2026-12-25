@@ -10,12 +10,22 @@ import androidx.compose.ui.graphics.ImageBitmap
 import com.alwayspossible.aerodesk.apps.AndroidAppRepository
 import com.alwayspossible.aerodesk.apps.InstalledAndroidApp
 import com.alwayspossible.aerodesk.backend.AvfVmBackend
+import com.alwayspossible.aerodesk.backend.NativeX11SocketTransport
 import com.alwayspossible.aerodesk.browser.BrowserController
 import com.alwayspossible.aerodesk.backend.BackendPrepareResult
 import com.alwayspossible.aerodesk.backend.LinuxDevBackend
 import com.alwayspossible.aerodesk.backend.RuntimeBackend
 import com.alwayspossible.aerodesk.backend.WineBackend
 import com.alwayspossible.aerodesk.backend.WineDisplayEndpoint
+import com.alwayspossible.aerodesk.diagnostics.AeroDiagnostics
+import com.alwayspossible.aerodesk.diagnostics.HealthCheckItem
+import com.alwayspossible.aerodesk.diagnostics.HealthStatus
+import com.alwayspossible.aerodesk.diagnostics.LogCategory
+import com.alwayspossible.aerodesk.diagnostics.LogLevel
+import com.alwayspossible.aerodesk.x11.NativeX11Engine
+import com.alwayspossible.aerodesk.x11.NativeX11Status
+import com.alwayspossible.aerodesk.x11.X11WindowInfo
+import com.alwayspossible.aerodesk.x11.X11WindowListParser
 import com.alwayspossible.aerodesk.core.profiler.CapabilityProfiler
 import com.alwayspossible.aerodesk.core.profiler.DeviceProfile
 import com.alwayspossible.aerodesk.hostbridge.HostBridgeClient
@@ -157,7 +167,8 @@ enum class SettingsCategory(val label: String) {
     ACCOUNTS("Accounts"),
     TIME_LANGUAGE("Time & language"),
     PRIVACY_SECURITY("Privacy & security"),
-    DEVELOPER("Developer")
+    DEVELOPER("Developer"),
+    DIAGNOSTICS("Diagnostics & Logs")
 }
 
 enum class TaskManagerTab(val label: String) {
@@ -230,6 +241,12 @@ data class AeroDeskUiState(
     val packStates: Map<String, PackInstallState> = emptyMap(),
     val packProgress: Map<String, PackProgress> = emptyMap(),
     val packStatusMessages: Map<String, String> = emptyMap(),
+    val packInstalledVersions: Map<String, String> = emptyMap(),
+    // Option A Native Rootless X11 Overlay State
+    val x11Status: NativeX11Status = NativeX11Status(),
+    val x11Windows: List<X11WindowInfo> = emptyList(),
+    val focusedX11WindowId: String? = null,
+    val wineStatusToast: String? = null,
     // Android Apps Launcher
     val androidApps: List<InstalledAndroidApp> = emptyList(),
     val androidAppsLoading: Boolean = true,
@@ -341,9 +358,29 @@ class AeroDeskController(
     private val activeEmbeddedSessions = ConcurrentHashMap<String, VirtualDisplaySession>()
     private val embeddedCollectors = ConcurrentHashMap<String, Job>()
 
+    val nativeX11Engine = NativeX11Engine(appContext) { level, msg ->
+        val lvl = when (level) {
+            "ERROR" -> LogLevel.ERROR
+            "WARN" -> LogLevel.WARN
+            else -> LogLevel.INFO
+        }
+        AeroDiagnostics.log(LogCategory.X11_ENGINE, lvl, msg)
+        _uiState.update { it.copy(x11Status = nativeX11Engine.status.value) }
+    }
+    private var x11WindowPollJob: Job? = null
+
     private val backends: List<RuntimeBackend> = listOf(
         WineBackend(
             context = appContext,
+            displayTransport = NativeX11SocketTransport(
+                x11UnixDir = nativeX11Engine.x11UnixDir,
+                x11SocketFile = nativeX11Engine.x11SocketFile
+            ),
+            ensureX11Started = {
+                val ok = nativeX11Engine.startServer()
+                _uiState.update { it.copy(x11Status = nativeX11Engine.status.value) }
+                ok
+            },
             providerResolver = { _uiState.value.privilegeSnapshot?.activeProvider ?: StandardProvider() }
         ),
         LinuxDevBackend(appContext) {
@@ -366,6 +403,8 @@ class AeroDeskController(
     private var viewportHeightDp: Float = 400f
 
     fun initialize() {
+        AeroDiagnostics.installCrashHandler(appContext)
+        AeroDiagnostics.logInfo(LogCategory.PACK_MANAGER, "AeroDesk initialized.")
         networkObserver.start()
         val bootStartMs = System.currentTimeMillis()
         scope.launch {
@@ -435,7 +474,10 @@ class AeroDeskController(
         networkObserver.emitCurrent()
     }
 
+    fun appContextRef(): Context = appContext
+
     fun shutdown() {
+        x11WindowPollJob?.cancel()
         networkObserver.stop()
         telemetryJob?.cancel()
         val linuxBackend = backends.filterIsInstance<LinuxDevBackend>().firstOrNull()
@@ -448,7 +490,10 @@ class AeroDeskController(
                 if (wineBackend != null && wineBackend.isRunning()) {
                     runCatching { wineBackend.stop() }
                 }
+                nativeX11Engine.stopServer()
             }
+        } else {
+            nativeX11Engine.stopServer()
         }
         stopAllEmbeddedSessions()
         browserController.destroyAllTabs()
@@ -1035,11 +1080,18 @@ class AeroDeskController(
         val updated = manifest.packs.associate { p ->
             p.id to packManager.getPackState(appContext, p.id)
         }
+        val versions = manifest.packs.mapNotNull { p ->
+            packManager.getInstalledVersion(appContext, p.id)?.let { p.id to it }
+        }.toMap()
         _uiState.update { state ->
             val cleanedMsgs = state.packStatusMessages.filterNot { (id, msg) ->
                 updated[id] == PackInstallState.INSTALLED && msg.contains("cancelled", ignoreCase = true)
             }
-            state.copy(packStates = updated, packStatusMessages = cleanedMsgs)
+            state.copy(
+                packStates = updated,
+                packInstalledVersions = versions,
+                packStatusMessages = cleanedMsgs
+            )
         }
     }
 
@@ -1184,6 +1236,14 @@ class AeroDeskController(
                 if (wineBackend != null && installedDir != null) {
                     appendBackendLog("Stopping Wine Desktop and unmounting mounts before deleting $packId...")
                     runCatching { wineBackend.stopAndUnmountRootfs(installedDir) { appendBackendLog(it) } }
+                }
+                nativeX11Engine.stopServer()
+                _uiState.update {
+                    it.copy(
+                        x11Windows = emptyList(),
+                        focusedX11WindowId = null,
+                        x11Status = nativeX11Engine.status.value
+                    )
                 }
             }
             packManager.deletePack(appContext, packId)
@@ -2290,12 +2350,12 @@ class AeroDeskController(
     fun launchBackend(backendId: String, command: String? = null) {
         val profile = _uiState.value.profile ?: return
         val backend = backends.firstOrNull { it.id == backendId } ?: return
-        if (backend is WineBackend) {
-            // Derive landscape framebuffer matching window/phone aspect (multiples of 8)
-            val aspect = if (viewportHeightDp > 0f) (viewportWidthDp / viewportHeightDp).coerceIn(1.33f, 2.3f) else 2.0f
-            val fbW = 1280
-            val fbH = (((fbW / aspect).toInt() + 4) / 8 * 8).coerceIn(544, 960)
-            backend.updatePreferredResolution(fbW, fbH)
+        if (backendId == "wine-desktop") {
+            _uiState.update {
+                it.copy(
+                    wineStatusToast = if (command != null) "Starting ${command.substringAfterLast('/')}..." else "Starting Wine 10.0 on Native X11..."
+                )
+            }
         }
         scope.launch {
             appendBackendLog("Launching ${backend.displayName}...")
@@ -2313,16 +2373,17 @@ class AeroDeskController(
                         card
                     }
                 }
-                state.copy(backendCards = updatedCards)
+                state.copy(
+                    backendCards = updatedCards,
+                    x11Status = nativeX11Engine.status.value,
+                    wineStatusToast = if (backendId == "wine-desktop") launchResult.message else state.wineStatusToast
+                )
             }
             refreshBackendCardsOnly()
             if (launchResult.launched) {
                 when (backendId) {
                     "linux-dev" -> openVsCodeWindow()
-                    "wine-desktop" -> {
-                        val title = command?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-                        openWineWindow(exePath = command, title = title)
-                    }
+                    "wine-desktop" -> startX11WindowWatcherLoop()
                     else -> if (!launchResult.serviceUrl.isNullOrBlank()) {
                         openUrlInBrowser(launchResult.serviceUrl!!)
                     }
@@ -2361,6 +2422,10 @@ class AeroDeskController(
         val backend = backends.firstOrNull { it.id == backendId } ?: return
         scope.launch {
             backend.stop()
+            if (backendId == "wine-desktop") {
+                x11WindowPollJob?.cancel()
+                nativeX11Engine.stopServer()
+            }
             _uiState.update { state ->
                 state.copy(
                     backendCards = state.backendCards.map { card ->
@@ -2369,11 +2434,222 @@ class AeroDeskController(
                         } else {
                             card
                         }
-                    }
+                    },
+                    x11Windows = if (backendId == "wine-desktop") emptyList() else state.x11Windows,
+                    focusedX11WindowId = if (backendId == "wine-desktop") null else state.focusedX11WindowId,
+                    x11Status = nativeX11Engine.status.value
                 )
             }
             appendBackendLog("Stopped ${backend.displayName}.")
             refreshBackendCardsOnly()
+        }
+    }
+
+    fun updatePack(pack: RuntimePack) {
+        scope.launch(Dispatchers.IO) {
+            if (pack.id == WineBackend.PACK_ID) {
+                val wineBackend = backends.filterIsInstance<WineBackend>().firstOrNull()
+                val installedDir = packManager.getInstalledPackDir(appContext, pack.id)
+                if (wineBackend != null && installedDir != null) {
+                    appendBackendLog("[wine-x11] Stopping Wine and unmounting old pack before updating to ${pack.version}...")
+                    runCatching { wineBackend.stopAndUnmountRootfs(installedDir) { appendBackendLog(it) } }
+                }
+                nativeX11Engine.stopServer()
+                _uiState.update { it.copy(x11Windows = emptyList(), focusedX11WindowId = null) }
+            } else if (pack.id == LinuxDevBackend.PACK_ID) {
+                val linuxBackend = backends.filterIsInstance<LinuxDevBackend>().firstOrNull()
+                val installedDir = packManager.getInstalledPackDir(appContext, pack.id)
+                if (linuxBackend != null && installedDir != null) {
+                    appendBackendLog("[linux-dev] Stopping code-server before updating to ${pack.version}...")
+                    runCatching { linuxBackend.stopAndUnmountRootfs(installedDir) { appendBackendLog(it) } }
+                }
+            }
+            packManager.deletePack(appContext, pack.id)
+            refreshPackStates()
+            downloadAndVerifyPack(pack)
+        }
+    }
+
+    fun startX11WindowWatcherLoop() {
+        if (x11WindowPollJob?.isActive == true) return
+        x11WindowPollJob = scope.launch(Dispatchers.IO) {
+            while (true) {
+                val wineBackend = backends.filterIsInstance<WineBackend>().firstOrNull()
+                if (wineBackend == null || !wineBackend.isRunning()) {
+                    _uiState.update { it.copy(x11Windows = emptyList(), focusedX11WindowId = null) }
+                    break
+                }
+                val file = wineBackend.getX11WindowStateFile()
+                val list = if (file != null) X11WindowListParser.parseFile(file) else emptyList()
+                _uiState.update {
+                    it.copy(
+                        x11Windows = list,
+                        x11Status = nativeX11Engine.status.value,
+                        focusedX11WindowId = if (it.focusedX11WindowId != null && list.any { w -> w.id == it.focusedX11WindowId }) {
+                            it.focusedX11WindowId
+                        } else {
+                            list.lastOrNull()?.id
+                        }
+                    )
+                }
+                delay(250L)
+            }
+        }
+    }
+
+    fun focusX11Window(winId: String) {
+        _uiState.update { it.copy(focusedX11WindowId = winId) }
+        val win = _uiState.value.x11Windows.firstOrNull { it.id == winId } ?: return
+        nativeX11Engine.sendMouseEvent(win.x + 12f, win.y + 12f, NativeX11Engine.BUTTON_LEFT, true)
+        nativeX11Engine.sendMouseEvent(win.x + 12f, win.y + 12f, NativeX11Engine.BUTTON_LEFT, false)
+    }
+
+    fun closeX11Window(winId: String) {
+        val provider = _uiState.value.privilegeSnapshot?.activeProvider ?: return
+        val packDir = packManager.getInstalledPackDir(appContext, WineBackend.PACK_ID) ?: return
+        if (provider.kind != PrivilegeKind.ROOT_SU) return
+        scope.launch(Dispatchers.IO) {
+            val rootPath = runCatching { packDir.canonicalPath }.getOrNull() ?: return@launch
+            val cmd = "chroot '${rootPath.replace("'", "'\\''")}' /usr/bin/env -i DISPLAY=:0 xdotool windowclose '$winId' 2>/dev/null || true"
+            provider.exec(cmd, timeoutMs = 4_000L)
+        }
+    }
+
+    fun clearWineToast() {
+        _uiState.update { it.copy(wineStatusToast = null) }
+    }
+
+    fun runDiagnosticsSelfCheck() {
+        scope.launch(Dispatchers.IO) {
+            val s = _uiState.value
+            val p = s.profile
+            val priv = s.privilegeSnapshot
+            val wineBackend = backends.filterIsInstance<WineBackend>().firstOrNull()
+            val wineDiag = wineBackend?.probeDiagnostics()
+            val x11 = nativeX11Engine.status.value
+            val linuxInstalled = packManager.getInstalledPackDir(appContext, LinuxDevBackend.PACK_ID) != null
+            val linuxRunning = backends.filterIsInstance<LinuxDevBackend>().firstOrNull()?.isRunning() == true
+            val manifestWine = s.packManifest?.packs?.firstOrNull { it.id == WineBackend.PACK_ID }
+            val wineOutdated = wineDiag != null && wineDiag.packInstalled &&
+                manifestWine != null && wineDiag.installedVersion != manifestWine.version
+
+            val items = buildList {
+                add(
+                    HealthCheckItem(
+                        "Privilege Mode",
+                        when (priv?.activeProvider?.kind) {
+                            PrivilegeKind.ROOT_SU -> HealthStatus.OK
+                            PrivilegeKind.SHIZUKU -> HealthStatus.WARN
+                            else -> HealthStatus.WARN
+                        },
+                        priv?.statusDetail ?: "Unknown"
+                    )
+                )
+                if (wineDiag != null) {
+                    val mountDetail = if (wineDiag.activeMounts.isEmpty()) {
+                        if (wineDiag.packInstalled) "idle (not mounted yet)" else "pack not installed"
+                    } else {
+                        wineDiag.activeMounts.entries.joinToString(" ") { (k, v) -> "$k=${if (v) "OK" else "NO"}" }
+                    }
+                    add(
+                        HealthCheckItem(
+                            "Chroot Mounts",
+                            if (wineDiag.activeMounts.isEmpty()) HealthStatus.WARN
+                            else if (wineDiag.activeMounts.values.all { it }) HealthStatus.OK
+                            else HealthStatus.WARN,
+                            mountDetail
+                        )
+                    )
+                    add(
+                        HealthCheckItem(
+                            "GPU /dev/kgsl-3d0",
+                            if (wineDiag.kgslPresent) HealthStatus.OK else HealthStatus.WARN,
+                            if (wineDiag.kgslPresent) "Present (Adreno)" else "Absent"
+                        )
+                    )
+                    add(
+                        HealthCheckItem(
+                            "Wine Pack",
+                            when {
+                                !wineDiag.packInstalled -> HealthStatus.WARN
+                                wineOutdated -> HealthStatus.WARN
+                                else -> HealthStatus.OK
+                            },
+                            if (wineOutdated) "${wineDiag.installedVersion} -> update to ${manifestWine?.version}" else wineDiag.installedVersion
+                        )
+                    )
+                    add(
+                        HealthCheckItem(
+                            "Wine ELF Arch",
+                            when (wineDiag.wineBinaryArch) {
+                                "x86-64" -> HealthStatus.OK
+                                "missing", "aarch64" -> HealthStatus.FAIL
+                                else -> HealthStatus.WARN
+                            },
+                            wineDiag.wineBinaryArch
+                        )
+                    )
+                    add(
+                        HealthCheckItem(
+                            "Box64",
+                            if (wineDiag.box64Version.contains("Box64", true)) HealthStatus.OK
+                            else if (wineDiag.box64Version == "missing") HealthStatus.FAIL
+                            else HealthStatus.WARN,
+                            wineDiag.box64Version
+                        )
+                    )
+                    add(
+                        HealthCheckItem(
+                            "Turnip ICD",
+                            if (wineDiag.turnipIcdPresent) HealthStatus.OK else HealthStatus.WARN,
+                            if (wineDiag.turnipIcdPresent) "freedreno_icd.aarch64.json OK" else "Missing"
+                        )
+                    )
+                }
+                add(
+                    HealthCheckItem(
+                        "libXlorie.so",
+                        if (x11.libraryLoaded) HealthStatus.OK else HealthStatus.FAIL,
+                        if (x11.libraryLoaded) "Loaded (arm64-v8a)" else (x11.lastError ?: "Not loaded")
+                    )
+                )
+                add(
+                    HealthCheckItem(
+                        "X11 Socket X0",
+                        if (x11.socketBound) HealthStatus.OK else HealthStatus.WARN,
+                        if (x11.socketBound) "Bound (${x11.socketPath})" else "Idle"
+                    )
+                )
+                add(
+                    HealthCheckItem(
+                        "Mapped Win32",
+                        if (s.x11Windows.isNotEmpty()) HealthStatus.OK else HealthStatus.WARN,
+                        "${s.x11Windows.size} window(s)"
+                    )
+                )
+                add(
+                    HealthCheckItem(
+                        "Linux Dev",
+                        if (linuxRunning) HealthStatus.OK else if (linuxInstalled) HealthStatus.WARN else HealthStatus.WARN,
+                        if (linuxRunning) "Running (:8443)" else if (linuxInstalled) "Installed (stopped)" else "Not installed"
+                    )
+                )
+                val t = s.telemetry
+                add(
+                    HealthCheckItem(
+                        "RAM / Storage",
+                        if (t != null && t.availableRamMb >= 1024) HealthStatus.OK else HealthStatus.WARN,
+                        if (t != null) "${StorageFormatter.formatMb(t.availableRamMb)} RAM free · ${StorageFormatter.formatMb(t.freeStorageMb)} free" else (p?.let { "${it.totalRamMb} MB RAM" } ?: "--")
+                    )
+                )
+            }
+            AeroDiagnostics.updateHealthItems(items)
+            wineDiag?.wineLogTail?.takeLast(10)?.forEach { line ->
+                val lvl = if (line.contains("error", true) || line.contains("err:", true) || line.contains("failed", true)) {
+                    LogLevel.ERROR
+                } else LogLevel.INFO
+                AeroDiagnostics.log(LogCategory.WINE_BOX64, lvl, line)
+            }
         }
     }
 
@@ -2382,62 +2658,16 @@ class AeroDeskController(
     }
 
     fun openWineWindow(exePath: String? = null, title: String? = null) {
-        val resolvedTitle = title?.takeIf { it.isNotBlank() }
-            ?: exePath?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-            ?: "Windows App"
-        _uiState.update { state ->
-            val z = nextZIndex++
-            val existing = state.windows.firstOrNull { it.kind == WindowKind.WINE_APP }
-            val updatedWindows = if (existing != null) {
-                state.windows.map {
-                    if (it.id == existing.id) {
-                        it.copy(
-                            title = resolvedTitle,
-                            wineExePath = exePath ?: it.wineExePath,
-                            minimized = false,
-                            zIndex = z
-                        )
-                    } else {
-                        it
-                    }
-                }
-            } else {
-                val offset = (state.windows.size % 5) * 24f
-                val defaultW = (viewportWidthDp * 0.80f).coerceIn(360f, (viewportWidthDp - 24f).coerceAtLeast(360f))
-                val defaultH = (viewportHeightDp * 0.82f).coerceIn(240f, (viewportHeightDp - 24f).coerceAtLeast(240f))
-                val maxX = (viewportWidthDp - defaultW).coerceAtLeast(0f)
-                val maxY = (viewportHeightDp - defaultH).coerceAtLeast(0f)
-                state.windows + DesktopWindow(
-                    id = "win-wine_app",
-                    kind = WindowKind.WINE_APP,
-                    title = resolvedTitle,
-                    xDp = (18f + offset).coerceIn(0f, maxX),
-                    yDp = (12f + offset * 0.75f).coerceIn(0f, maxY),
-                    widthDp = defaultW,
-                    heightDp = defaultH,
-                    maximized = false,
-                    snapLayout = SnapLayout.NONE,
-                    zIndex = z,
-                    wineExePath = exePath
-                )
-            }
-            state.copy(
-                windows = updatedWindows,
-                startMenuOpen = false,
-                startPowerMenuOpen = false,
-                quickSettingsOpen = false,
-                calendarFlyoutOpen = false,
-                hiddenTrayOpen = false,
-                taskViewOpen = false,
-                allMinimizedBeforeShowDesktop = false
-            )
-        }
-        syncEmbeddedFocusAndThrottling()
+        // Option A: Never open a boxed desktop-inside-desktop container — launch straight onto rootless native X11 overlay
+        launchBackend("wine-desktop", command = exePath)
     }
 
     fun wineDisplayEndpoint(): WineDisplayEndpoint {
         return backends.filterIsInstance<WineBackend>().firstOrNull()?.displayTransport?.endpoint()
-            ?: WineDisplayEndpoint.RfbLoopback()
+            ?: WineDisplayEndpoint.NativeX11Socket(
+                socketDir = nativeX11Engine.x11UnixDir.absolutePath,
+                socketFile = nativeX11Engine.x11SocketFile.absolutePath
+            )
     }
 
     fun isWinePackInstalled(): Boolean {
@@ -2517,11 +2747,24 @@ class AeroDeskController(
     }
 
     private fun appendBackendLog(line: String) {
+        val category = when {
+            line.startsWith("[wine") || line.contains("box64", ignoreCase = true) -> LogCategory.WINE_BOX64
+            line.startsWith("[x11") || line.contains("libXlorie", ignoreCase = true) -> LogCategory.X11_ENGINE
+            line.startsWith("[linux-dev]") || line.startsWith("[code-server]") -> LogCategory.LINUX_DEV
+            else -> LogCategory.PACK_MANAGER
+        }
+        val level = when {
+            line.contains("error", ignoreCase = true) || line.contains("failed", ignoreCase = true) || line.contains("err:", ignoreCase = true) -> LogLevel.ERROR
+            line.contains("warn", ignoreCase = true) -> LogLevel.WARN
+            else -> LogLevel.INFO
+        }
+        AeroDiagnostics.log(category, level, line)
         _uiState.update { state ->
             val nextTerminal = if (
                 line.startsWith("[linux-dev]") ||
                 line.startsWith("[code-server]") ||
                 line.startsWith("[wine-desktop]") ||
+                line.startsWith("[wine-x11]") ||
                 line.startsWith("[wine]")
             ) {
                 (state.terminalLines + line).takeLast(250)

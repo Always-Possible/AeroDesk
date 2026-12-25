@@ -257,13 +257,13 @@ fun AppsAndRuntimesScreen(
                     AeroButton(
                         text = when (card.backend.id) {
                             "linux-dev" -> "Launch VS Code"
-                            "wine-desktop" -> "Launch Wine Desktop"
+                            "wine-desktop" -> "Launch Wine"
                             else -> "Launch Slot"
                         },
                         onClick = {
                             when (card.backend.id) {
                                 "linux-dev" -> controller.openVsCodeWindow()
-                                "wine-desktop" -> controller.openWineWindow()
+                                "wine-desktop" -> controller.launchBackend("wine-desktop")
                                 else -> controller.launchBackend(card.backend.id)
                             }
                         }
@@ -285,8 +285,13 @@ fun AppsAndRuntimesScreen(
                     }
                     if (card.running && card.backend.id == "wine-desktop") {
                         AeroOutlinedButton(
-                            text = "Open Window",
-                            onClick = { controller.openWineWindow() }
+                            text = "Diagnostics",
+                            onClick = {
+                                controller.openWindow(
+                                    WindowKind.SETTINGS,
+                                    settingsCategory = com.alwayspossible.aerodesk.state.SettingsCategory.DIAGNOSTICS
+                                )
+                            }
                         )
                     }
                     if (card.running) {
@@ -338,11 +343,16 @@ fun AppsAndRuntimesScreen(
             }
         } else if (state.packManifest != null) {
             state.packManifest.packs.forEach { pack ->
-                val packState = state.packStates[pack.id] ?: PackInstallState.NOT_INSTALLED
-                val progress = state.packProgress[pack.id]
-                val statusMsg = state.packStatusMessages[pack.id]
-                val isPlaceholder = controller.packManager.isPlaceholderHash(pack.sha256) ||
-                    controller.packManager.isPlaceholderUrl(pack.url)
+                    val packState = state.packStates[pack.id] ?: PackInstallState.NOT_INSTALLED
+                    val progress = state.packProgress[pack.id]
+                    val statusMsg = state.packStatusMessages[pack.id]
+                    val installedVer = state.packInstalledVersions[pack.id]
+                    val updateAvailable = packState == PackInstallState.INSTALLED &&
+                        pack.version.isNotBlank() &&
+                        !controller.packManager.isPlaceholderHash(pack.sha256) &&
+                        (installedVer.isNullOrBlank() || installedVer != pack.version)
+                    val isPlaceholder = controller.packManager.isPlaceholderHash(pack.sha256) ||
+                        controller.packManager.isPlaceholderUrl(pack.url)
 
                 GlassCard {
                     Row(
@@ -430,6 +440,11 @@ fun AppsAndRuntimesScreen(
                                 text = "Cancel",
                                 textColor = palette.amber,
                                 onClick = { controller.cancelPackDownload(pack.id) }
+                            )
+                        } else if (updateAvailable) {
+                            AeroButton(
+                                text = "Update Pack (${pack.version})",
+                                onClick = { controller.updatePack(pack) }
                             )
                         } else {
                             AeroButton(

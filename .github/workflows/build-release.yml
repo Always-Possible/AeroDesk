@@ -73,6 +73,52 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Restore cached libXlorie.so (arm64-v8a)
+        id: xlorie_cache
+        uses: actions/cache@v4
+        with:
+          path: x11-engine/src/main/jniLibs/arm64-v8a/libXlorie.so
+          key: xlorie-arm64-v8a-608e1825e1a76fe55f82ae3cedd53266a1a03d44-v1
+
+      - name: Build native ARM64 libXlorie.so (on cache miss)
+        if: steps.xlorie_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends bison patch python3
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" "cmake;3.22.1" "platforms;android-34" >/dev/null
+          X11_SRC="${RUNNER_TEMP}/termux-x11"
+          rm -rf "${X11_SRC}"
+          git clone --filter=blob:none --no-checkout https://github.com/termux/termux-x11.git "${X11_SRC}"
+          git -C "${X11_SRC}" checkout 608e1825e1a76fe55f82ae3cedd53266a1a03d44
+          git -C "${X11_SRC}" submodule update --init --recursive --jobs 8 --depth 1
+          # Build strictly arm64-v8a to keep CI fast and lean
+          python3 - "${X11_SRC}/lorie/build.gradle" <<'PY'
+          import sys
+          p = sys.argv[1]
+          txt = open(p, "r", encoding="utf-8").read()
+          target = "consumerProguardFiles 'proguard-rules.pro'"
+          if target in txt and "abiFilters" not in txt:
+              txt = txt.replace(target, target + "\n        ndk { abiFilters 'arm64-v8a' }", 1)
+              open(p, "w", encoding="utf-8").write(txt)
+          PY
+          (
+            cd "${X11_SRC}"
+            chmod +x gradlew
+            ./gradlew :lorie:mergeDebugNativeLibs --no-daemon --stacktrace
+          )
+          SO_PATH="${X11_SRC}/lorie/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib/arm64-v8a/libXlorie.so"
+          if [ ! -f "${SO_PATH}" ]; then
+            echo "Error: compiled arm64-v8a libXlorie.so not found at ${SO_PATH}" >&2
+            exit 1
+          fi
+          mkdir -p x11-engine/src/main/jniLibs/arm64-v8a
+          cp -f "${SO_PATH}" x11-engine/src/main/jniLibs/arm64-v8a/libXlorie.so
+          ls -lh x11-engine/src/main/jniLibs/arm64-v8a/libXlorie.so
+          rm -rf "${X11_SRC}"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:

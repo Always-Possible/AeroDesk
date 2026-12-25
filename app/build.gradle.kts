@@ -42,6 +42,9 @@ android {
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersionName
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
 
         buildConfigField("String", "RELEASE_CHANNEL", "\"$appReleaseChannel\"")
         buildConfigField("boolean", "IS_SIGNED_RELEASE", hasReleaseSigning.toString())
@@ -89,6 +92,9 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            useLegacyPackaging = false
+        }
     }
 }
 
@@ -98,6 +104,7 @@ dependencies {
     implementation(project(":host-bridge"))
     implementation(project(":backend-api"))
     implementation(project(":runtime-manifests"))
+    implementation(project(":x11-engine"))
 
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.ui:ui")

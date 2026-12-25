@@ -111,6 +111,20 @@ class PackManager {
         return runCatching { JSONObject(marker.readText()) }.getOrNull()
     }
 
+    fun getInstalledVersion(context: Context, packId: String): String? {
+        val meta = getInstalledPackMetadata(context, packId) ?: return null
+        return meta.optString("version", "").trim().takeIf { it.isNotEmpty() }
+    }
+
+    fun isUpdateAvailable(context: Context, pack: RuntimePack): Boolean {
+        if (getInstalledPackDir(context, pack.id) == null) return false
+        if (pack.version.isBlank() || isPlaceholderUrl(pack.url) || isPlaceholderHash(pack.sha256)) {
+            return false
+        }
+        val installedVer = getInstalledVersion(context, pack.id)
+        return installedVer == null || installedVer != pack.version
+    }
+
     fun checkFreeSpaceForPack(
         context: Context,
         approxSizeMb: Long,

@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alwayspossible.aerodesk.BuildConfig
+import com.alwayspossible.aerodesk.diagnostics.AeroDiagnostics
 import com.alwayspossible.aerodesk.state.AccentPreset
 import com.alwayspossible.aerodesk.state.AeroDeskController
 import com.alwayspossible.aerodesk.state.AeroDeskUiState
@@ -97,6 +99,7 @@ fun SettingsScreen(
     controller: AeroDeskController
 ) {
     val palette = LocalAeroPalette.current
+    val diagSnap by AeroDiagnostics.state.collectAsState()
     var showShellExecConfirm by remember { mutableStateOf(false) }
 
     val wallpaperPicker = rememberLauncherForActivityResult(
@@ -214,13 +217,34 @@ fun SettingsScreen(
                         color = if (selected) palette.textPrimary else palette.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier.padding(start = 8.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 8.dp)
                     )
+                    if (cat == SettingsCategory.DIAGNOSTICS && diagSnap.hasRecentErrors) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(palette.red, CircleShape)
+                        )
+                    }
                 }
             }
         }
 
         VerticalDivider(color = palette.border)
+
+        // Diagnostics & Logs renders outside verticalScroll so Screenshot View fits cleanly on 1 screen
+        if (state.settingsCategory == SettingsCategory.DIAGNOSTICS) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                DiagnosticsScreen(controller = controller)
+            }
+            return@Row
+        }
 
         // Right Content Pane
         Column(
@@ -893,6 +917,7 @@ fun SettingsScreen(
                         )
                     }
                 }
+                SettingsCategory.DIAGNOSTICS -> Unit
             }
         }
     }

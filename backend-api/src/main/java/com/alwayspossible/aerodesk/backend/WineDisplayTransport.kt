@@ -2,24 +2,16 @@
 
 package com.alwayspossible.aerodesk.backend
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.net.InetSocketAddress
-import java.net.Socket
+import java.io.File
 
 /**
- * Abstraction for Wine display output so AeroDesk can render over loopback RFB
- * (x11vnc on 127.0.0.1:5900) today and swap in a native X11 JNI SurfaceView
- * (e.g., /tmp/.X11-unix/X0) without changing File Explorer or AeroDeskShell.
+ * Display endpoint abstraction for Option A Native Rootless X11.
+ * All legacy VNC / RFB / websockify / noVNC transports have been removed.
  */
 sealed class WineDisplayEndpoint {
-    data class RfbLoopback(
-        val host: String = "127.0.0.1",
-        val port: Int = 5900
-    ) : WineDisplayEndpoint()
-
     data class NativeX11Socket(
-        val socketPath: String = "/tmp/.X11-unix/X0"
+        val socketDir: String,
+        val socketFile: String
     ) : WineDisplayEndpoint()
 }
 
@@ -30,25 +22,19 @@ interface WineDisplayTransport {
     suspend fun isReady(): Boolean
 }
 
-/**
- * Default zero-dependency transport targeting x11vnc over loopback TCP 127.0.0.1:5900.
- */
-class RfbLoopbackTransport(
-    private val host: String = "127.0.0.1",
-    private val port: Int = 5900
+class NativeX11SocketTransport(
+    private val x11UnixDir: File,
+    private val x11SocketFile: File = File(x11UnixDir, "X0"),
+    private val readinessCheck: () -> Boolean = { x11SocketFile.exists() }
 ) : WineDisplayTransport {
 
-    override val id: String = "rfb-loopback"
-    override val displayLabel: String = "RFB $host:$port"
+    override val id: String = "native-x11"
+    override val displayLabel: String = "Native X11 (DISPLAY=:0)"
 
-    override fun endpoint(): WineDisplayEndpoint = WineDisplayEndpoint.RfbLoopback(host, port)
+    override fun endpoint(): WineDisplayEndpoint = WineDisplayEndpoint.NativeX11Socket(
+        socketDir = x11UnixDir.absolutePath,
+        socketFile = x11SocketFile.absolutePath
+    )
 
-    override suspend fun isReady(): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(host, port), 800)
-                true
-            }
-        }.getOrDefault(false)
-    }
+    override suspend fun isReady(): Boolean = readinessCheck() && x11SocketFile.exists()
 }

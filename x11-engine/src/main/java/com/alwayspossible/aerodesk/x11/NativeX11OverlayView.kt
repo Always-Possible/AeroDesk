@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-AlwaysPossible-Commercial
+
+package com.alwayspossible.aerodesk.x11
+
+import android.content.Context
+import android.graphics.SurfaceTexture
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import kotlin.math.abs
+import kotlin.math.hypot
+
+/**
+ * Hardware-accelerated transparent TextureView bound to [NativeX11Engine].
+ * Using TextureView preserves exact Compose Z-order so native Win32 windows render
+ * ABOVE the live AeroDesk wallpaper & desktop icons, yet STRICTLY BELOW Taskbar,
+ * Start Menu, Quick Settings, and floating AeroDesk dialogs.
+ *
+ * Implements tap-through hit testing against mapped Win32 rects from x11-window-watch.py:
+ * - Touches inside any mapped Win32 window route directly to libXlorie.so.
+ * - Touches outside all mapped Win32 rects return false and pass straight through.
+ */
+class NativeX11SurfaceView(
+    context: Context,
+    private val engine: NativeX11Engine
+) : TextureView(context), TextureView.SurfaceTextureListener {
+
+    @Volatile
+    private var mappedWindows: List<X11WindowInfo> = emptyList()
+    var onWindowTouched: ((X11WindowInfo) -> Unit)? = null
+
+    private var boundSurface: Surface? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var downX = 0f
+    private var downY = 0f
+    private var downTimeMs = 0L
+    private var dragging = false
+    private var longPressFired = false
+    private var twoFingerDown = false
+    private var twoFingerMoved = false
+    private var lastScrollY = 0f
+    private var owningGesture = false
+
+    private val longPressRunnable = Runnable {
+        if (!dragging && !twoFingerDown && owningGesture) {
+            longPressFired = true
+            engine.sendMouseEvent(downX, downY, NativeX11Engine.BUTTON_RIGHT, true)
+            engine.sendMouseEvent(downX, downY, NativeX11Engine.BUTTON_RIGHT, false)
+        }
+    }
+
+    init {
+        isOpaque = false
+        isFocusable = true
+        isFocusableInTouchMode = true
+        surfaceTextureListener = this
+    }
+
+    fun updateMappedWindows(windows: List<X11WindowInfo>) {
+        mappedWindows = windows
+    }
+
+    fun toggleSoftKeyboard() {
+        requestFocus()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+        boundSurface?.release()
+        val s = Surface(surfaceTexture)
+        boundSurface = s
+        engine.attachSurface(s, width.coerceAtLeast(1), height.coerceAtLeast(1))
+    }
+
+    override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+        engine.updateSurfaceSize(width.coerceAtLeast(1), height.coerceAtLeast(1))
+    }
+
+    override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
+        engine.detachSurface()
+        boundSurface?.release()
+        boundSurface = null
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val hit = mappedWindows.lastOrNull { it.contains(event.x, event.y) }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (hit == null) {
+                    owningGesture = false
+                    return false
+                }
+                owningGesture = true
+                requestFocus()
+                onWindowTouched?.invoke(hit)
+                downX = event.x
+                downY = event.y
+                downTimeMs = System.currentTimeMillis()
+                dragging = false
+                longPressFired = false
+                twoFingerDown = false
+                twoFingerMoved = false
+                mainHandler.postDelayed(longPressRunnable, 480L)
+                engine.sendMouseEvent(event.x, event.y, 0, false)
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (!owningGesture) return false
+                if (event.pointerCount == 2) {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    twoFingerDown = true
+                    twoFingerMoved = false
+                    lastScrollY = (event.getY(0) + event.getY(1)) * 0.5f
+                    if (dragging) {
+                        engine.sendMouseEvent(event.x, event.y, NativeX11Engine.BUTTON_LEFT, false)
+                        dragging = false
+                    }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (!owningGesture) return false
+                if (twoFingerDown && event.pointerCount >= 2) {
+                    val midY = (event.getY(0) + event.getY(1)) * 0.5f
+                    val dy = midY - lastScrollY
+                    if (abs(dy) > 16f) {
+                        twoFingerMoved = true
+                        engine.sendMouseEvent(0f, if (dy > 0) 60f else -60f, NativeX11Engine.BUTTON_SCROLL, false)
+                        lastScrollY = midY
+                    }
+                    return true
+                }
+                if (longPressFired) return true
+                if (!dragging && hypot(event.x - downX, event.y - downY) > 12f) {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    dragging = true
+                    engine.sendMouseEvent(downX, downY, NativeX11Engine.BUTTON_LEFT, true)
+                }
+                engine.sendMouseEvent(event.x, event.y, 0, false)
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (!owningGesture) return false
+                if (twoFingerDown && !twoFingerMoved && event.pointerCount == 2) {
+                    engine.sendMouseEvent(downX, downY, NativeX11Engine.BUTTON_RIGHT, true)
+                    engine.sendMouseEvent(downX, downY, NativeX11Engine.BUTTON_RIGHT, false)
+                }
+                if (event.pointerCount <= 2) twoFingerDown = false
+                return true
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!owningGesture) return false
+                mainHandler.removeCallbacks(longPressRunnable)
+                if (event.actionMasked == MotionEvent.ACTION_UP &&
+                    !longPressFired && !twoFingerDown && !twoFingerMoved
+                ) {
+                    if (dragging) {
+                        engine.sendMouseEvent(event.x, event.y, NativeX11Engine.BUTTON_LEFT, false)
+                    } else if (System.currentTimeMillis() - downTimeMs < 480L) {
+                        engine.sendMouseEvent(event.x, event.y, NativeX11Engine.BUTTON_LEFT, true)
+                        engine.sendMouseEvent(event.x, event.y, NativeX11Engine.BUTTON_LEFT, false)
+                    }
+                } else if (dragging) {
+                    engine.sendMouseEvent(event.x, event.y, NativeX11Engine.BUTTON_LEFT, false)
+                }
+                owningGesture = false
+                dragging = false
+                twoFingerDown = false
+                twoFingerMoved = false
+                return true
+            }
+        }
+        return false
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = true
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
+        return object : BaseInputConnection(this, false) {
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                if (!text.isNullOrEmpty()) engine.sendText(text.toString())
+                return true
+            }
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                repeat(beforeLength.coerceIn(1, 8)) {
+                    engine.sendSpecialKey(KeyEvent.KEYCODE_DEL)
+                }
+                return true
+            }
+
+            override fun sendKeyEvent(event: KeyEvent): Boolean = engine.sendAndroidKey(event)
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (engine.sendAndroidKey(event)) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (engine.sendAndroidKey(event)) return true
+        return super.onKeyUp(keyCode, event)
+    }
+}
