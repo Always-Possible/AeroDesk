@@ -38,6 +38,8 @@ import com.alwayspossible.aerodesk.manifests.PackInstallState
 import com.alwayspossible.aerodesk.manifests.RuntimePack
 import com.alwayspossible.aerodesk.state.AeroDeskController
 import com.alwayspossible.aerodesk.state.AeroDeskUiState
+import com.alwayspossible.aerodesk.state.SettingsCategory
+import com.alwayspossible.aerodesk.state.WindowKind
 import com.alwayspossible.aerodesk.ui.components.AeroButton
 import com.alwayspossible.aerodesk.ui.components.AeroOutlinedButton
 import com.alwayspossible.aerodesk.ui.components.GlassCard

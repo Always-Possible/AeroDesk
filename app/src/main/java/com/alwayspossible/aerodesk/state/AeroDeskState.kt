@@ -358,15 +358,19 @@ class AeroDeskController(
     private val activeEmbeddedSessions = ConcurrentHashMap<String, VirtualDisplaySession>()
     private val embeddedCollectors = ConcurrentHashMap<String, Job>()
 
-    val nativeX11Engine = NativeX11Engine(appContext) { level, msg ->
+    private var x11EngineRef: NativeX11Engine? = null
+    val nativeX11Engine: NativeX11Engine = NativeX11Engine(appContext) { level, msg ->
         val lvl = when (level) {
             "ERROR" -> LogLevel.ERROR
             "WARN" -> LogLevel.WARN
             else -> LogLevel.INFO
         }
         AeroDiagnostics.log(LogCategory.X11_ENGINE, lvl, msg)
-        _uiState.update { it.copy(x11Status = nativeX11Engine.status.value) }
-    }
+        val status = x11EngineRef?.status?.value
+        if (status != null) {
+            _uiState.update { it.copy(x11Status = status) }
+        }
+    }.also { x11EngineRef = it }
     private var x11WindowPollJob: Job? = null
 
     private val backends: List<RuntimeBackend> = listOf(
