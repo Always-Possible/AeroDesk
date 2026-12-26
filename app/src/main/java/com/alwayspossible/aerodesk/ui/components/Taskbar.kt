@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -87,6 +88,11 @@ fun Taskbar(
     onFocusX11Window: (String) -> Unit = {},
     onCloseX11Window: (String) -> Unit = {},
     onToggleX11Keyboard: () -> Unit = {},
+    wineSessionActive: Boolean = false,
+    activeWineLabel: String? = null,
+    x11ForceShowSurface: Boolean = false,
+    onToggleX11Surface: () -> Unit = {},
+    onStopWineSession: () -> Unit = {},
     hasUpdateAvailable: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -341,7 +347,56 @@ fun Taskbar(
                         }
                     }
 
-                    if (x11Windows.isNotEmpty()) {
+                    if (wineSessionActive) {
+                        Row(
+                            modifier = Modifier
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (x11ForceShowSurface) Color(0xFF7C3AED).copy(alpha = 0.28f)
+                                    else palette.cardBg
+                                )
+                                .border(
+                                    1.dp,
+                                    if (x11ForceShowSurface) Color(0xFF7C3AED) else palette.border,
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .clickable(onClick = onToggleX11Surface)
+                                .padding(start = 7.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            AeroGlyphIcon(
+                                glyph = WindowKind.WINE_APP.glyph,
+                                size = 14.dp,
+                                accent = Color(0xFF7C3AED)
+                            )
+                            Text(
+                                text = (activeWineLabel ?: "Wine X11").take(14),
+                                color = palette.textPrimary,
+                                fontFamily = AeroSansFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .clickable(onClick = onStopWineSession),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Stop Wine",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (x11Windows.isNotEmpty() || x11ForceShowSurface) {
                         TaskbarButton(
                             active = false,
                             hasIndicator = false,

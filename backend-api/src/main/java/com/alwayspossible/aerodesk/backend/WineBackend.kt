@@ -60,8 +60,40 @@ class WineBackend(
     override fun isRunning(): Boolean = running.get()
 
     fun getX11WindowStateFile(): File? {
+        // Zero-overhead IPC path: mirrored inside the already bind-mounted /tmp/.X11-unix dir!
+        val ep = displayTransport.endpoint() as? WineDisplayEndpoint.NativeX11Socket
+        if (ep != null) {
+            val candA = File(ep.socketDir, "aerodesk-x11-windows.json")
+            val candB = File(File(ep.socketDir, ".X11-unix"), "aerodesk-x11-windows.json")
+            val candC = File(ep.socketFile).parentFile?.let { File(it, "aerodesk-x11-windows.json") }
+            when {
+                candA.exists() -> return candA
+                candB.exists() -> return candB
+                candC != null && candC.exists() -> return candC
+            }
+        }
         val packDir = activePackDir ?: packManager.getInstalledPackDir(context, PACK_ID) ?: return null
         return File(packDir, "tmp/aerodesk-x11-windows.json")
+    }
+
+    suspend fun captureX11TimeoutDump(): List<String> = withContext(Dispatchers.IO) {
+        val provider = providerResolver()
+        val packDir = activePackDir ?: packManager.getInstalledPackDir(context, PACK_ID) ?: return@withContext emptyList()
+        if (provider.kind != PrivilegeKind.ROOT_SU) return@withContext emptyList()
+        val rootPath = runCatching { packDir.canonicalPath }.getOrNull() ?: return@withContext emptyList()
+        val dumpScript = buildString {
+            appendLine("R='${shQuote(rootPath)}'")
+            appendLine("echo '--- xdpyinfo ---'")
+            appendLine("chroot \"\$R\" /usr/bin/env -i DISPLAY=:0 PATH=/usr/local/bin:/usr/bin:/bin xdpyinfo 2>&1 | head -n 12 || true")
+            appendLine("echo '--- xwininfo -root -children ---'")
+            appendLine("chroot \"\$R\" /usr/bin/env -i DISPLAY=:0 PATH=/usr/local/bin:/usr/bin:/bin xwininfo -root -children 2>&1 | head -n 30 || true")
+            appendLine("echo '--- wine/box64/watch processes ---'")
+            appendLine("ps -eo pid,comm,args 2>/dev/null | grep -E 'wine|box64|x11-window' | grep -v grep | head -n 20 || true")
+            appendLine("echo '--- x11-watch.log tail ---'")
+            appendLine("tail -n 10 \"\$R$WATCH_LOG_FILE\" 2>/dev/null || echo '(no watcher log)'")
+        }
+        val res = runCatching { provider.exec(dumpScript, timeoutMs = 8_000L) }.getOrNull() ?: return@withContext emptyList()
+        res.stdout.lineSequence().map { it.trimEnd() }.filter { it.isNotBlank() }.toList()
     }
 
     private fun resolveTargetPackId(profile: DeviceProfile): String {
@@ -594,11 +626,11 @@ class WineBackend(
                 for line in out.splitlines():
                     if line.startswith("_NET_WM_NAME"):
                         m = re.search(r'=\s*"(.*)"', line)
-                        if m:
+                        if m and m.group(1) not in ("", "(has no name)"):
                             net_name = m.group(1)
                     elif line.startswith("WM_NAME"):
                         m = re.search(r'=\s*"(.*)"', line)
-                        if m:
+                        if m and m.group(1) not in ("", "(has no name)"):
                             wm_name = m.group(1)
                     elif line.startswith("WM_CLASS"):
                         parts = re.findall(r'"([^"]+)"', line)
@@ -609,7 +641,6 @@ class WineBackend(
                             wtype = "DIALOG"
                     elif line.startswith("_MOTIF_WM_HINTS"):
                         nums = [int(n, 16) if n.startswith("0x") else int(n) for n in re.findall(r'(?:0x[0-9a-fA-F]+|\d+)', line.split("=", 1)[-1])]
-                        # flags & 0x2 means decorations field (index 2) is specified
                         if len(nums) >= 3 and (nums[0] & 0x2) and nums[2] == 0:
                             decorated = False
                 title = net_name or wm_name or wm_class or "Windows App"
@@ -631,36 +662,57 @@ class WineBackend(
                     return None
                 return int(ax.group(1)), int(ay.group(1)), w, h
 
-            def list_root_children():
-                out = run_cmd(["xwininfo", "-display", DISPLAY, "-root", "-tree"])
+            def list_children(parent_arg):
+                out = run_cmd(["xwininfo", "-display", DISPLAY] + parent_arg + ["-children"])
                 ids = []
                 in_children = False
-                base_indent = None
                 for line in out.splitlines():
-                    if "children:" in line and "child" in line:
+                    if "child" in line and ":" in line:
                         in_children = True
-                        base_indent = None
                         continue
                     if not in_children:
                         continue
-                    m = re.match(r'^(\s+)(0x[0-9a-fA-F]+)\s', line)
-                    if not m:
-                        continue
-                    indent = len(m.group(1))
-                    if base_indent is None:
-                        base_indent = indent
-                    if indent == base_indent:
-                        ids.append(m.group(2))
+                    m = re.match(r'^\s*(0x[0-9a-fA-F]+)\b', line)
+                    if m:
+                        ids.append(m.group(1))
                 return ids
 
+            def collect_candidate_ids():
+                top = list_children(["-root"])
+                result = []
+                seen_ids = set()
+                for wid in top:
+                    if wid not in seen_ids:
+                        seen_ids.add(wid)
+                        result.append(wid)
+                    # Check 1 level deep in case a Wine container wraps a viewable child dialog
+                    if parse_wininfo(wid) is None:
+                        for cid in list_children(["-id", wid]):
+                            if cid not in seen_ids:
+                                seen_ids.add(cid)
+                                result.append(cid)
+                return result
+
+            MIRROR_OUT = "/tmp/.X11-unix/aerodesk-x11-windows.json"
+            MIRROR_TMP = "/tmp/.X11-unix/aerodesk-x11-windows.json.tmp"
+
+            def write_atomic(path, tmp_path, payload):
+                try:
+                    with open(tmp_path, "w", encoding="utf-8") as f:
+                        f.write(payload)
+                    os.chmod(tmp_path, 0o644)
+                    os.replace(tmp_path, path)
+                except Exception:
+                    pass
+
             def main():
-                log_msg(f"watcher started on DISPLAY={DISPLAY}")
+                log_msg(f"started on {DISPLAY}")
                 seen = set()
                 while True:
                     try:
                         windows = []
                         current_ids = set()
-                        for wid in list_root_children():
+                        for wid in collect_candidate_ids():
                             geom = parse_wininfo(wid)
                             if geom is None:
                                 continue
@@ -683,10 +735,8 @@ class WineBackend(
                             log_msg(f"unmapped {gone}")
                         seen = current_ids
                         payload = json.dumps({"windows": windows, "updatedAt": time.time()})
-                        with open(TMP_FILE, "w", encoding="utf-8") as f:
-                            f.write(payload)
-                        os.chmod(TMP_FILE, 0o644)
-                        os.replace(TMP_FILE, OUT_FILE)
+                        write_atomic(OUT_FILE, TMP_FILE, payload)
+                        write_atomic(MIRROR_OUT, MIRROR_TMP, payload)
                     except Exception as exc:
                         log_msg(f"error: {exc}")
                     time.sleep(0.25)

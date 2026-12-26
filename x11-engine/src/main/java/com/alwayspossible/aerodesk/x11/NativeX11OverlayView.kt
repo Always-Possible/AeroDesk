@@ -36,6 +36,10 @@ class NativeX11SurfaceView(
 
     @Volatile
     private var mappedWindows: List<X11WindowInfo> = emptyList()
+    @Volatile
+    private var forceFullSurface: Boolean = false
+    @Volatile
+    private var surfaceInitialized: Boolean = false
     var onWindowTouched: ((X11WindowInfo) -> Unit)? = null
 
     private var boundSurface: Surface? = null
@@ -60,16 +64,28 @@ class NativeX11SurfaceView(
 
     init {
         isOpaque = false
+        // Do NOT apply clipBounds = Rect(0,0,0,0) before onSurfaceTextureAvailable so SurfaceTexture initializes reliably
         alpha = 0f
-        clipBounds = Rect(0, 0, 0, 0)
         isFocusable = true
         isFocusableInTouchMode = true
         surfaceTextureListener = this
     }
 
-    fun updateMappedWindows(windows: List<X11WindowInfo>) {
+    fun updateMappedWindows(windows: List<X11WindowInfo>, forceShowFull: Boolean = false) {
         mappedWindows = windows
-        // Hard clip & alpha guard so an empty rootless X11 surface can NEVER draw opaque black over AeroDesk
+        forceFullSurface = forceShowFull
+        if (forceShowFull) {
+            clipBounds = null
+            alpha = 1f
+            invalidate()
+            return
+        }
+        if (!surfaceInitialized) {
+            // Keep SurfaceTexture unclipped while initializing; alpha=0 keeps it completely invisible
+            alpha = 0f
+            return
+        }
+        // Hard clip & alpha guard AFTER surface initialization so an empty rootless X11 surface never draws black
         if (windows.isEmpty()) {
             alpha = 0f
             clipBounds = Rect(0, 0, 0, 0)
@@ -100,6 +116,7 @@ class NativeX11SurfaceView(
                 clipBounds = Rect(0, 0, 0, 0)
             }
         }
+        invalidate()
     }
 
     fun toggleSoftKeyboard() {
@@ -112,15 +129,19 @@ class NativeX11SurfaceView(
         boundSurface?.release()
         val s = Surface(surfaceTexture)
         boundSurface = s
+        surfaceInitialized = true
         engine.attachSurface(s, width.coerceAtLeast(1), height.coerceAtLeast(1))
+        updateMappedWindows(mappedWindows, forceFullSurface)
     }
 
     override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+        surfaceInitialized = true
         engine.updateSurfaceSize(width.coerceAtLeast(1), height.coerceAtLeast(1))
-        updateMappedWindows(mappedWindows)
+        updateMappedWindows(mappedWindows, forceFullSurface)
     }
 
     override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
+        surfaceInitialized = false
         engine.detachSurface()
         boundSurface?.release()
         boundSurface = null
@@ -133,13 +154,13 @@ class NativeX11SurfaceView(
         val hit = mappedWindows.lastOrNull { it.contains(event.x, event.y) }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (hit == null) {
+                if (hit == null && !forceFullSurface) {
                     owningGesture = false
                     return false
                 }
                 owningGesture = true
                 requestFocus()
-                onWindowTouched?.invoke(hit)
+                hit?.let { onWindowTouched?.invoke(it) }
                 downX = event.x
                 downY = event.y
                 downTimeMs = System.currentTimeMillis()

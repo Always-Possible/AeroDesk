@@ -251,9 +251,12 @@ fun AeroDeskShell(
                             state.backendCards.any { it.backend.id == "wine-desktop" && it.running }
                         if (x11OverlayActive) {
                             val mappedSnapshot = state.x11Windows
-                            val x11ClipShape = remember(mappedSnapshot) {
+                            val forceFull = state.x11ForceShowSurface
+                            val x11ClipShape = remember(mappedSnapshot, forceFull) {
                                 GenericShape { size, _ ->
-                                    if (mappedSnapshot.isNotEmpty()) {
+                                    if (forceFull) {
+                                        addRect(Rect(0f, 0f, size.width, size.height))
+                                    } else if (mappedSnapshot.isNotEmpty()) {
                                         for (w in mappedSnapshot) {
                                             val l = w.x.toFloat().coerceIn(0f, size.width)
                                             val t = w.y.toFloat().coerceIn(0f, size.height)
@@ -270,12 +273,12 @@ fun AeroDeskShell(
                                 factory = { ctx ->
                                     NativeX11SurfaceView(ctx, controller.nativeX11Engine).also { view ->
                                         x11SurfaceViewRef = view
-                                        view.updateMappedWindows(state.x11Windows)
+                                        view.updateMappedWindows(state.x11Windows, forceFull)
                                     }
                                 },
                                 update = { view ->
                                     x11SurfaceViewRef = view
-                                    view.updateMappedWindows(state.x11Windows)
+                                    view.updateMappedWindows(state.x11Windows, forceFull)
                                 },
                                 onRelease = {
                                     x11SurfaceViewRef = null
@@ -283,8 +286,9 @@ fun AeroDeskShell(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
-                                        alpha = if (mappedSnapshot.isEmpty()) 0f else 1f
-                                        clip = true
+                                        val shouldShow = forceFull || mappedSnapshot.isNotEmpty()
+                                        alpha = if (shouldShow) 1f else 0f
+                                        clip = !forceFull
                                         shape = x11ClipShape
                                     }
                             )
@@ -404,6 +408,11 @@ fun AeroDeskShell(
                         onFocusX11Window = { id -> controller.focusX11Window(id) },
                         onCloseX11Window = { id -> controller.closeX11Window(id) },
                         onToggleX11Keyboard = { x11SurfaceViewRef?.toggleSoftKeyboard() },
+                        wineSessionActive = state.backendCards.any { it.backend.id == "wine-desktop" && it.running } || state.x11Windows.isNotEmpty(),
+                        activeWineLabel = state.activeWineLabel,
+                        x11ForceShowSurface = state.x11ForceShowSurface,
+                        onToggleX11Surface = { controller.toggleX11SurfaceVisible() },
+                        onStopWineSession = { controller.stopBackend("wine-desktop") },
                         hasUpdateAvailable = state.updateState.hasAnyUpdate,
                         onToggleStartMenu = { focusSearch -> controller.toggleStartMenu(focusSearch) },
                         onToggleTaskView = { controller.toggleTaskView() },

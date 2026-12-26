@@ -63,6 +63,10 @@ class NativeX11Engine(
     val status: StateFlow<NativeX11Status> = _status.asStateFlow()
 
     private val started = AtomicBoolean(false)
+    @Volatile
+    private var surfaceReadyFlag = false
+    @Volatile
+    private var surfaceReadyLatch = CountDownLatch(1)
     private var looperThread: HandlerThread? = null
     private var looperHandler: Handler? = null
     private var logDrainThread: Thread? = null
@@ -374,12 +378,31 @@ class NativeX11Engine(
         }
     }
 
+    fun waitForSurfaceReady(timeoutMs: Long = 3_000L): Boolean {
+        val st = _status.value
+        if (surfaceReadyFlag && st.surfaceWidth > 0 && st.surfaceHeight > 0 && activeSurface?.isValid == true) {
+            return true
+        }
+        val latch = surfaceReadyLatch
+        val ok = runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        val after = _status.value
+        if (ok && after.surfaceWidth > 0 && after.surfaceHeight > 0) {
+            log("INFO", "[X11 Engine] Surface ready: ${after.surfaceWidth}x${after.surfaceHeight}")
+            return true
+        }
+        log("WARN", "[X11 Engine] Surface wait timed out (${timeoutMs}ms), last known size=${after.surfaceWidth}x${after.surfaceHeight}")
+        return false
+    }
+
     fun attachSurface(surface: Surface, width: Int, height: Int) {
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
         if (!surface.isValid) return
         activeSurface = surface
+        surfaceReadyFlag = true
+        surfaceReadyLatch.countDown()
         _status.update { it.copy(surfaceWidth = safeW, surfaceHeight = safeH) }
+        log("INFO", "[X11 Engine] Surface ready: ${safeW}x${safeH}")
         val h = ensureLooperHandler()
         h.post {
             if (!started.get()) {
@@ -416,6 +439,8 @@ class NativeX11Engine(
 
     fun detachSurface() {
         activeSurface = null
+        surfaceReadyFlag = false
+        surfaceReadyLatch = CountDownLatch(1)
         runCatching { cmdEntryPoint?.windowChanged(null) }
     }
 

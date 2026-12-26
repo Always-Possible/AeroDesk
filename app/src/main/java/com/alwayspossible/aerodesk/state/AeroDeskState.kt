@@ -255,6 +255,8 @@ data class AeroDeskUiState(
     val x11Status: NativeX11Status = NativeX11Status(),
     val x11Windows: List<X11WindowInfo> = emptyList(),
     val focusedX11WindowId: String? = null,
+    val x11ForceShowSurface: Boolean = false,
+    val activeWineLabel: String? = null,
     val wineStatusToast: String? = null,
     // Android Apps Launcher
     val androidApps: List<InstalledAndroidApp> = emptyList(),
@@ -401,6 +403,10 @@ class AeroDeskController(
                 x11SocketFile = nativeX11Engine.x11SocketFile
             ),
             ensureX11Started = {
+                // Ensure NativeX11SurfaceView is mounted & laid out at full workspace pixels BEFORE Wine connects
+                nativeX11Engine.ensureLibraryLoaded()
+                _uiState.update { it.copy(x11Status = nativeX11Engine.status.value) }
+                nativeX11Engine.waitForSurfaceReady(3_000L)
                 val wineDir = packManager.getInstalledPackDir(appContext, WineBackend.PACK_ID)
                 val xkbDir = wineDir?.let { File(it, "usr/share/X11/xkb") }
                     ?.takeIf { it.isDirectory }?.absolutePath
@@ -2634,8 +2640,10 @@ class AeroDeskController(
         val profile = _uiState.value.profile ?: return
         val backend = backends.firstOrNull { it.id == backendId } ?: return
         if (backendId == "wine-desktop") {
+            val label = command?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "Wine X11"
             _uiState.update {
                 it.copy(
+                    activeWineLabel = label,
                     wineStatusToast = if (command != null) "Starting ${command.substringAfterLast('/')}..." else "Starting Wine 10.0 on Native X11..."
                 )
             }
@@ -2723,6 +2731,8 @@ class AeroDeskController(
                     },
                     x11Windows = if (backendId == "wine-desktop") emptyList() else state.x11Windows,
                     focusedX11WindowId = if (backendId == "wine-desktop") null else state.focusedX11WindowId,
+                    x11ForceShowSurface = if (backendId == "wine-desktop") false else state.x11ForceShowSurface,
+                    activeWineLabel = if (backendId == "wine-desktop") null else state.activeWineLabel,
                     x11Status = nativeX11Engine.status.value
                 )
             }
@@ -2754,6 +2764,10 @@ class AeroDeskController(
             refreshPackStates()
             downloadAndVerifyPack(pack)
         }
+    }
+
+    fun toggleX11SurfaceVisible() {
+        _uiState.update { it.copy(x11ForceShowSurface = !it.x11ForceShowSurface) }
     }
 
     fun clearAllDiagnosticsLogs() {
@@ -2840,6 +2854,13 @@ class AeroDeskController(
                     }
                     AeroDiagnostics.logWarn(LogCategory.WINE_BOX64, msg)
                     _uiState.update { it.copy(wineStatusToast = msg) }
+                    val dump = wineBackend.captureX11TimeoutDump()
+                    if (dump.isNotEmpty()) {
+                        AeroDiagnostics.logWarn(LogCategory.X11_ENGINE, "=== X11 25s timeout diagnostic dump ===")
+                        dump.forEach { dLine ->
+                            AeroDiagnostics.log(LogCategory.X11_ENGINE, LogLevel.WARN, dLine)
+                        }
+                    }
                 }
 
                 _uiState.update {
