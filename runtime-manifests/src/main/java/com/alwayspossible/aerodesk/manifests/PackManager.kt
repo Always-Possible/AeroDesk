@@ -152,14 +152,29 @@ class PackManager {
         return Pair(availableMb >= requiredMb, availableMb)
     }
 
-    suspend fun computeSha256(file: File): String = withContext(Dispatchers.IO) {
+    suspend fun computeSha256(
+        file: File,
+        onProgress: ((bytesRead: Long, totalBytes: Long, percent: Int) -> Unit)? = null
+    ): String = withContext(Dispatchers.IO) {
         val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(16384)
+        val buffer = ByteArray(32768)
+        val total = file.length().coerceAtLeast(1L)
+        var readTotal = 0L
+        var lastEmitNs = 0L
         FileInputStream(file).use { input ->
             while (true) {
                 val read = input.read(buffer)
                 if (read <= 0) break
                 digest.update(buffer, 0, read)
+                readTotal += read
+                if (onProgress != null) {
+                    val nowNs = System.nanoTime()
+                    if (nowNs - lastEmitNs >= 150_000_000L || readTotal >= total) {
+                        val pct = ((readTotal * 100L) / total).toInt().coerceIn(0, 100)
+                        onProgress(readTotal, total, pct)
+                        lastEmitNs = nowNs
+                    }
+                }
             }
         }
         digest.digest().joinToString("") { "%02x".format(it) }
@@ -168,7 +183,8 @@ class PackManager {
     suspend fun verifyBeforeUnpack(
         archiveFile: File,
         pack: RuntimePack,
-        expectedSha256Override: String? = null
+        expectedSha256Override: String? = null,
+        onProgress: ((PackProgress) -> Unit)? = null
     ): PackVerificationResult {
         val expectedRaw = expectedSha256Override?.trim()?.takeIf { it.isNotEmpty() } ?: pack.sha256
         if (isPlaceholderHash(expectedRaw)) {
@@ -186,7 +202,19 @@ class PackManager {
             )
         }
 
-        val actual = computeSha256(archiveFile).lowercase()
+        val actual = computeSha256(archiveFile) { bytesRead, totalBytes, pct ->
+            onProgress?.invoke(
+                PackProgress(
+                    bytesRead = bytesRead,
+                    totalBytes = totalBytes,
+                    bytesPerSec = 0L,
+                    phase = "Verifying SHA-256",
+                    stage = PackStage.VERIFYING,
+                    progressPercent = pct,
+                    detailText = "Verifying SHA-256... $pct%"
+                )
+            )
+        }.lowercase()
         val expected = expectedRaw.trim().lowercase()
         val matches = MessageDigest.isEqual(
             actual.toByteArray(StandardCharsets.UTF_8),
@@ -309,12 +337,17 @@ class PackManager {
                                             val elapsedNs = nowNs - windowStartNs
                                             if (elapsedNs >= 250_000_000L) {
                                                 val speed = (windowBytes * 1_000_000_000L) / elapsedNs.coerceAtLeast(1L)
+                                                val pct = if (totalBytes > 0L) {
+                                                    ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                                } else 0
                                                 onProgress(
                                                     PackProgress(
                                                         bytesRead = downloaded,
                                                         totalBytes = totalBytes,
                                                         bytesPerSec = speed,
-                                                        phase = "Downloading"
+                                                        phase = "Downloading",
+                                                        stage = PackStage.DOWNLOADING,
+                                                        progressPercent = pct
                                                     )
                                                 )
                                                 windowBytes = 0L
@@ -330,7 +363,16 @@ class PackManager {
                                     partFile.delete()
                                 }
 
-                                onProgress(PackProgress(downloaded, downloaded, 0L, "Downloaded"))
+                                onProgress(
+                                    PackProgress(
+                                        bytesRead = downloaded,
+                                        totalBytes = downloaded,
+                                        bytesPerSec = 0L,
+                                        phase = "Downloaded",
+                                        stage = PackStage.DOWNLOADING,
+                                        progressPercent = 100
+                                    )
+                                )
                                 return@withContext FileDownloadResult(
                                     success = true,
                                     file = destFile,
@@ -463,8 +505,7 @@ class PackManager {
                 )
             }
 
-            onProgress(PackProgress(dl.file.length(), dl.file.length(), 0L, "Verifying SHA-256"))
-            val verify = verifyBeforeUnpack(dl.file, pack)
+            val verify = verifyBeforeUnpack(dl.file, pack, onProgress = onProgress)
             if (!verify.verified) {
                 dl.file.delete()
                 onLog("ERROR", verify.reason)
@@ -495,7 +536,7 @@ class PackManager {
     ): PackInstallResult = withContext(Dispatchers.IO) {
         val archive = getDownloadedArchive(context, pack.id)
             ?: return@withContext PackInstallResult(false, null, null, "No downloaded archive for ${pack.id}.")
-        val verify = verifyBeforeUnpack(archive, pack)
+        val verify = verifyBeforeUnpack(archive, pack, onProgress = onProgress)
         if (!verify.verified) {
             return@withContext PackInstallResult(false, null, verify.actualSha256, verify.reason)
         }
@@ -601,11 +642,43 @@ class PackManager {
         destDir.mkdirs()
 
         return try {
-            onProgress(PackProgress(0L, archiveFile.length(), 0L, "Extracting"))
+            val archiveLen = archiveFile.length().coerceAtLeast(1L)
+            onProgress(
+                PackProgress(
+                    bytesRead = 0L,
+                    totalBytes = archiveLen,
+                    bytesPerSec = 0L,
+                    phase = "Extracting",
+                    stage = PackStage.EXTRACTING,
+                    progressPercent = 0,
+                    entryCount = 0,
+                    detailText = "Extracting rootfs... 0% (0 files)"
+                )
+            )
             val name = archiveFile.name.lowercase()
+            var lastEmitNs = 0L
+            val emitExtractProgress: (Long, Int) -> Unit = { compressedRead, entryCount ->
+                val nowNs = System.nanoTime()
+                if (nowNs - lastEmitNs >= 150_000_000L || compressedRead >= archiveLen) {
+                    val pct = ((compressedRead * 100L) / archiveLen).toInt().coerceIn(0, 100)
+                    onProgress(
+                        PackProgress(
+                            bytesRead = compressedRead,
+                            totalBytes = archiveLen,
+                            bytesPerSec = 0L,
+                            phase = "Extracting",
+                            stage = PackStage.EXTRACTING,
+                            progressPercent = pct,
+                            entryCount = entryCount,
+                            detailText = "Extracting rootfs... $pct% (${"%,d".format(entryCount)} files)"
+                        )
+                    )
+                    lastEmitNs = nowNs
+                }
+            }
             val fileCount = when {
-                name.endsWith(".zip") -> extractZipSafely(archiveFile, destDir)
-                name.endsWith(".tar.gz") || name.endsWith(".tgz") -> extractTarGzSafely(archiveFile, destDir)
+                name.endsWith(".zip") -> extractZipSafely(archiveFile, destDir, emitExtractProgress)
+                name.endsWith(".tar.gz") || name.endsWith(".tgz") -> extractTarGzSafely(archiveFile, destDir, emitExtractProgress)
                 else -> error("Unsupported archive format '${archiveFile.name}'. Use .tar.gz or .zip.")
             }
 
@@ -624,7 +697,18 @@ class PackManager {
                 runCatching { archiveFile.delete() }
             }
 
-            onProgress(PackProgress(pack.sizeBytes.coerceAtLeast(1L), pack.sizeBytes.coerceAtLeast(1L), 0L, "Installed"))
+            onProgress(
+                PackProgress(
+                    bytesRead = archiveLen,
+                    totalBytes = archiveLen,
+                    bytesPerSec = 0L,
+                    phase = "Installed",
+                    stage = PackStage.INSTALLED,
+                    progressPercent = 100,
+                    entryCount = fileCount,
+                    detailText = "Installed (${"%,d".format(fileCount)} files)"
+                )
+            )
 
             PackInstallResult(
                 success = true,
@@ -643,10 +727,35 @@ class PackManager {
         }
     }
 
-    private fun extractZipSafely(archiveFile: File, destDir: File): Int {
+    private class CountingInputStream(private val delegate: InputStream) : InputStream() {
+        @Volatile
+        var bytesRead: Long = 0L
+            private set
+
+        override fun read(): Int {
+            val r = delegate.read()
+            if (r >= 0) bytesRead++
+            return r
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val r = delegate.read(b, off, len)
+            if (r > 0) bytesRead += r
+            return r
+        }
+
+        override fun close() = delegate.close()
+    }
+
+    private fun extractZipSafely(
+        archiveFile: File,
+        destDir: File,
+        onExtractProgress: ((compressedBytesRead: Long, entryCount: Int) -> Unit)? = null
+    ): Int {
         val destCanonical = destDir.canonicalFile
         var count = 0
-        ZipInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { zis ->
+        val counting = CountingInputStream(BufferedInputStream(FileInputStream(archiveFile), 32768))
+        ZipInputStream(counting).use { zis ->
             val buf = ByteArray(16384)
             while (true) {
                 val entry = zis.nextEntry ?: break
@@ -663,19 +772,26 @@ class PackManager {
                         }
                     }
                     count++
+                    onExtractProgress?.invoke(counting.bytesRead, count)
                 }
                 zis.closeEntry()
             }
         }
+        onExtractProgress?.invoke(archiveFile.length(), count)
         return count
     }
 
-    private fun extractTarGzSafely(archiveFile: File, destDir: File): Int {
+    private fun extractTarGzSafely(
+        archiveFile: File,
+        destDir: File,
+        onExtractProgress: ((compressedBytesRead: Long, entryCount: Int) -> Unit)? = null
+    ): Int {
         val destCanonical = destDir.canonicalFile
         var count = 0
         val pendingHardlinks = mutableListOf<Pair<File, String>>()
+        val counting = CountingInputStream(BufferedInputStream(FileInputStream(archiveFile), 32768))
 
-        GZIPInputStream(BufferedInputStream(FileInputStream(archiveFile), 32768)).use { gz ->
+        GZIPInputStream(counting, 32768).use { gz ->
             val header = ByteArray(512)
             val buf = ByteArray(32768)
             var nextLongName: String? = null
@@ -778,6 +894,7 @@ class PackManager {
                         val mode = parseTarOctal(header, 100, 8)
                         applyPosixMode(target, mode)
                         count++
+                        onExtractProgress?.invoke(counting.bytesRead, count)
                     }
                     else -> {
                         skipFully(gz, size)
@@ -803,6 +920,7 @@ class PackManager {
             }
         }
 
+        onExtractProgress?.invoke(archiveFile.length(), count)
         return count
     }
 

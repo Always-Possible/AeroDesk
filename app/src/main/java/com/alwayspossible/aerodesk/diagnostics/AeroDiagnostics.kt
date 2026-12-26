@@ -2,8 +2,13 @@
 
 package com.alwayspossible.aerodesk.diagnostics
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.Context
+import android.os.Build
 import android.os.Environment
+import com.alwayspossible.aerodesk.privilege.PrivilegeKind
+import com.alwayspossible.aerodesk.privilege.PrivilegeProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,12 +70,14 @@ data class DiagnosticsSnapshot(
 )
 
 /**
- * Thread-safe structured diagnostics store with crash persistence
+ * Thread-safe structured diagnostics store with Java & native crash persistence
  * (surviving restart into the App Crashes tab) and 1-tap text report export.
  */
 object AeroDiagnostics {
-    private const val MAX_ENTRIES = 400
+    private const val MAX_ENTRIES = 450
     private const val CRASH_FILE_NAME = "last-crash.log"
+    private const val PREFS_NAME = "aerodesk_diagnostics"
+    private const val KEY_LAST_EXIT_TS = "last_recorded_exit_ts"
 
     private val _state = MutableStateFlow(DiagnosticsSnapshot())
     val state: StateFlow<DiagnosticsSnapshot> = _state.asStateFlow()
@@ -107,6 +114,127 @@ object AeroDiagnostics {
                 }
                 previous?.uncaughtException(thread, throwable)
             }
+        }
+    }
+
+    /**
+     * Queries Android 11+ ApplicationExitInfo so silent native crashes (SIGABRT/SIGSEGV/_exit)
+     * from the previous run are surfaced straight into Diagnostics & Logs -> App Crashes.
+     */
+    fun collectHistoricalExitReasons(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        runCatching {
+            val appCtx = context.applicationContext
+            val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val lastSeenTs = prefs.getLong(KEY_LAST_EXIT_TS, 0L)
+            var newestTs = lastSeenTs
+
+            val exits = am.getHistoricalProcessExitReasons(appCtx.packageName, 0, 5)
+            for (info in exits) {
+                val ts = info.timestamp
+                if (ts <= lastSeenTs) continue
+                if (ts > newestTs) newestTs = ts
+
+                val isCrash = info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+                    info.reason == ApplicationExitInfo.REASON_CRASH ||
+                    info.reason == ApplicationExitInfo.REASON_SIGNALED ||
+                    info.reason == ApplicationExitInfo.REASON_ANR ||
+                    info.reason == ApplicationExitInfo.REASON_EXIT_SELF && info.status != 0
+
+                if (!isCrash) continue
+
+                val fmtTs = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(ts))
+                val reasonLabel = when (info.reason) {
+                    ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
+                    ApplicationExitInfo.REASON_CRASH -> "CRASH"
+                    ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+                    ApplicationExitInfo.REASON_ANR -> "ANR"
+                    ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
+                    else -> "REASON_${info.reason}"
+                }
+                val sigLabel = decodeSignalOrStatus(info.reason, info.status)
+                val desc = info.description?.trim().orEmpty().ifEmpty { "(no description)" }
+
+                logError(
+                    LogCategory.APP_CRASHES,
+                    "Previous process exit [$fmtTs] reason=$reasonLabel status=$sigLabel desc=$desc"
+                )
+
+                runCatching {
+                    info.traceInputStream?.bufferedReader()?.use { br ->
+                        br.lineSequence()
+                            .filter { it.isNotBlank() }
+                            .take(12)
+                            .forEach { line ->
+                                logError(LogCategory.APP_CRASHES, "  trace: ${line.take(200)}")
+                            }
+                    }
+                }
+            }
+            if (newestTs > lastSeenTs) {
+                prefs.edit().putLong(KEY_LAST_EXIT_TS, newestTs).apply()
+            }
+        }
+    }
+
+    fun ingestNativeLogFile(logFile: File, category: LogCategory, maxLines: Int = 40) {
+        if (!logFile.exists() || !logFile.isFile || logFile.length() <= 0L) return
+        runCatching {
+            val lines = logFile.readLines().takeLast(maxLines)
+            lines.forEach { line ->
+                val lvl = when {
+                    line.contains("FATAL", true) || line.contains("CRASH", true) ||
+                        line.contains("ERROR", true) || line.contains("abort", true) -> LogLevel.ERROR
+                    line.contains("WARN", true) -> LogLevel.WARN
+                    else -> LogLevel.INFO
+                }
+                log(category, lvl, "[native] $line")
+            }
+        }
+    }
+
+    suspend fun captureRootCrashLogcat(provider: PrivilegeProvider) {
+        if (provider.kind != PrivilegeKind.ROOT_SU) return
+        runCatching {
+            val res = provider.exec("logcat -d -b crash -t 40 2>/dev/null || true", timeoutMs = 6_000L)
+            val lines = res.stdout.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("--------- beginning") }
+                .toList()
+            if (lines.isNotEmpty()) {
+                logWarn(LogCategory.APP_CRASHES, "--- logcat -b crash (last ${lines.size} lines) ---")
+                lines.takeLast(40).forEach { line ->
+                    val lvl = if (line.contains("FATAL", true) || line.contains("SIG") || line.contains("Abort", true)) {
+                        LogLevel.ERROR
+                    } else LogLevel.WARN
+                    log(LogCategory.APP_CRASHES, lvl, line.take(220))
+                }
+            }
+        }
+    }
+
+    private fun decodeSignalOrStatus(reason: Int, status: Int): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            (reason == ApplicationExitInfo.REASON_CRASH_NATIVE || reason == ApplicationExitInfo.REASON_SIGNALED)
+        ) {
+            return when (status) {
+                6 -> "SIGABRT (6)"
+                9 -> "SIGKILL (9)"
+                11 -> "SIGSEGV (11)"
+                7 -> "SIGBUS (7)"
+                4 -> "SIGILL (4)"
+                8 -> "SIGFPE (8)"
+                13 -> "SIGPIPE (13)"
+                15 -> "SIGTERM (15)"
+                else -> "signal/status=$status"
+            }
+        }
+        return when (status) {
+            134 -> "134 (SIGABRT/_exit)"
+            139 -> "139 (SIGSEGV/_exit)"
+            137 -> "137 (SIGKILL)"
+            else -> "$status"
         }
     }
 

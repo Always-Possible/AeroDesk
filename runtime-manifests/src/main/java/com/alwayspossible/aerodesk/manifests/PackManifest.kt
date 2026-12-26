@@ -34,11 +34,25 @@ enum class PackInstallState {
     INSTALLED
 }
 
+enum class PackStage {
+    IDLE,
+    QUEUED,
+    DOWNLOADING,
+    VERIFYING,
+    EXTRACTING,
+    INSTALLED,
+    FAILED
+}
+
 data class PackProgress(
     val bytesRead: Long,
     val totalBytes: Long,
     val bytesPerSec: Long,
-    val phase: String
+    val phase: String,
+    val stage: PackStage = PackStage.IDLE,
+    val progressPercent: Int = 0,
+    val entryCount: Int = 0,
+    val detailText: String = ""
 )
 
 data class PackDownloadResult(

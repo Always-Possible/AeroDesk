@@ -3,6 +3,8 @@
 package com.alwayspossible.aerodesk.x11
 
 import android.content.Context
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.view.KeyEvent
@@ -13,8 +15,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileWriter
+import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class NativeX11Status(
@@ -31,6 +39,12 @@ data class NativeX11Status(
 /**
  * AeroDesk Option A Native Rootless X11 engine controller backed by real ARM64 libXlorie.so.
  * Hosts the X11 server on Unix domain socket X0 (DISPLAY=:0) with zero VNC/TCP overhead.
+ *
+ * Critical runtime invariants required by upstream libXlorie.so:
+ * 1. CmdEntryPoint.start() MUST run on a thread with an active Android Looper (AChoreographer_getInstance).
+ * 2. TMPDIR must point to a writable directory so $TMPDIR/.X11-unix/X0 can bind.
+ * 3. XKB_CONFIG_ROOT must point to a valid xkb directory (e.g. <pack-rootfs>/usr/share/X11/xkb).
+ * 4. LorieView must expose field `public MainActivity activity`.
  */
 class NativeX11Engine(
     context: Context,
@@ -42,18 +56,56 @@ class NativeX11Engine(
     val x11TmpDir: File = File(appContext.filesDir, "x11-socket")
     val x11UnixDir: File = File(x11TmpDir, ".X11-unix")
     val x11SocketFile: File = File(x11UnixDir, "X0")
+    val nativeLogFile: File = File(File(appContext.filesDir, "logs"), "xlorie-native.log")
 
     private val _status = MutableStateFlow(NativeX11Status(socketPath = x11SocketFile.absolutePath))
     val status: StateFlow<NativeX11Status> = _status.asStateFlow()
 
     private val started = AtomicBoolean(false)
+    private var looperThread: HandlerThread? = null
+    private var looperHandler: Handler? = null
+    private var logDrainThread: Thread? = null
     private var cmdEntryPoint: CmdEntryPoint? = null
     private var lorieView: LorieView? = null
-    private var serverThread: Thread? = null
     private var activeSurface: Surface? = null
+    @Volatile
+    private var preferredXkbRoot: String? = null
 
     private fun log(level: String, msg: String) {
         onLog(level, msg)
+    }
+
+    private fun appendNativeLog(line: String) {
+        runCatching {
+            nativeLogFile.parentFile?.mkdirs()
+            FileWriter(nativeLogFile, true).use { fw ->
+                fw.write(line)
+                fw.write("\n")
+                fw.flush()
+            }
+        }
+    }
+
+    private fun ensureLooperHandler(): Handler {
+        val existing = looperHandler
+        val existingThread = looperThread
+        if (existing != null && existingThread != null && existingThread.isAlive) {
+            return existing
+        }
+        val ht = HandlerThread("AeroDesk-X11-Looper").apply {
+            isDaemon = true
+            start()
+        }
+        val h = Handler(ht.looper)
+        looperThread = ht
+        looperHandler = h
+        return h
+    }
+
+    fun setXkbConfigRoot(path: String?) {
+        if (!path.isNullOrBlank()) {
+            preferredXkbRoot = path
+        }
     }
 
     fun ensureLibraryLoaded(): Boolean {
@@ -94,10 +146,28 @@ class NativeX11Engine(
         }
     }
 
+    private fun resolveXkbConfigRoot(explicitRoot: String?): String? {
+        val candidates = buildList {
+            if (!explicitRoot.isNullOrBlank()) add(explicitRoot)
+            if (!preferredXkbRoot.isNullOrBlank()) add(preferredXkbRoot!!)
+            // Installed runtime packs bundle full Debian XKB data
+            val installedBase = File(appContext.filesDir, "runtime-packs/installed")
+            add(File(installedBase, "pack-adreno-turnip-arm64/usr/share/X11/xkb").absolutePath)
+            add(File(installedBase, "pack-linux-dev-arm64/usr/share/X11/xkb").absolutePath)
+            add("/usr/share/X11/xkb")
+            add("/usr/share/xkeyboard-config-2")
+        }
+        return candidates.firstOrNull { path ->
+            val dir = File(path)
+            dir.isDirectory && dir.canRead()
+        }
+    }
+
     fun prepareSocketDirectory(): Boolean {
         return runCatching {
             x11TmpDir.mkdirs()
             x11UnixDir.mkdirs()
+            nativeLogFile.parentFile?.mkdirs()
             runCatching { Os.chmod(x11TmpDir.absolutePath, 0x1FF /* 0777 */) }
             runCatching { Os.chmod(x11UnixDir.absolutePath, 0x1FF /* 0777 */) }
             val lockFile = File(x11TmpDir, ".X0-lock")
@@ -114,7 +184,13 @@ class NativeX11Engine(
         }
     }
 
-    fun startServer(widthPx: Int = 1280, heightPx: Int = 720): Boolean {
+    fun startServer(
+        widthPx: Int = 1280,
+        heightPx: Int = 720,
+        xkbConfigRoot: String? = null
+    ): Boolean {
+        val safeW = widthPx.coerceAtLeast(1)
+        val safeH = heightPx.coerceAtLeast(1)
         if (started.get() && x11SocketFile.exists()) {
             _status.update { it.copy(serverRunning = true, socketBound = true) }
             return true
@@ -122,51 +198,92 @@ class NativeX11Engine(
         if (!ensureLibraryLoaded()) return false
         if (!prepareSocketDirectory()) return false
 
-        started.set(true)
-        runCatching {
-            Os.setenv("TMPDIR", x11TmpDir.absolutePath, true)
-            Os.setenv("DISPLAY", ":0", true)
+        val resolvedXkb = resolveXkbConfigRoot(xkbConfigRoot)
+        if (resolvedXkb == null) {
+            val err = "XKB_CONFIG_ROOT not found (expected pack-adreno-turnip-arm64/usr/share/X11/xkb). Install or repair the Wine pack first."
+            _status.update { it.copy(serverRunning = false, socketBound = false, lastError = err) }
+            log("ERROR", err)
+            appendNativeLog("ERROR: $err")
+            return false
         }
+        preferredXkbRoot = resolvedXkb
 
-        val entry = CmdEntryPoint(object : CmdEntryPoint.Listener {
-            override fun onConnectionKnock() {
-                tryConnectClient()
-            }
+        val handler = ensureLooperHandler()
+        val latch = CountDownLatch(1)
+        val startOk = AtomicBoolean(false)
 
-            override fun onFatalError(message: String) {
-                log("ERROR", "X11 server fatal: $message")
-                _status.update { it.copy(serverRunning = false, lastError = message) }
-            }
-        })
-        cmdEntryPoint = entry
-
-        if (lorieView == null) {
-            lorieView = runCatching { LorieView() }.getOrElse { err ->
-                log("ERROR", "LorieView init failed: ${err.message}")
-                null
-            }
-        }
-
-        serverThread = Thread({
+        handler.post {
             try {
-                log("INFO", "Starting native X11 server on ${x11SocketFile.absolutePath} (DISPLAY=:0)...")
+                if (started.get() && x11SocketFile.exists()) {
+                    startOk.set(true)
+                    latch.countDown()
+                    return@post
+                }
+
+                runCatching {
+                    Os.setenv("TMPDIR", x11TmpDir.absolutePath, true)
+                    Os.setenv("XDG_RUNTIME_DIR", x11TmpDir.absolutePath, true)
+                    Os.setenv("DISPLAY", ":0", true)
+                    Os.setenv("XKB_CONFIG_ROOT", resolvedXkb, true)
+                }
+
+                val entry = CmdEntryPoint(object : CmdEntryPoint.Listener {
+                    override fun onConnectionKnock() {
+                        handler.post { tryConnectClient() }
+                    }
+
+                    override fun onFatalError(message: String) {
+                        log("ERROR", "X11 server fatal: $message")
+                        appendNativeLog("FATAL: $message")
+                        _status.update { it.copy(serverRunning = false, lastError = message) }
+                    }
+                })
+                cmdEntryPoint = entry
+
+                if (lorieView == null) {
+                    lorieView = runCatching { LorieView() }.getOrElse { err ->
+                        val msg = "LorieView init failed: ${err::class.java.simpleName}: ${err.message}"
+                        log("ERROR", msg)
+                        appendNativeLog("ERROR: $msg")
+                        null
+                    }
+                }
+                if (lorieView == null) {
+                    latch.countDown()
+                    return@post
+                }
+
+                appendNativeLog("=== Starting Xlorie :0 TMPDIR=${x11TmpDir.absolutePath} XKB=$resolvedXkb ===")
+                log("INFO", "Starting native X11 server on ${x11SocketFile.absolutePath} (XKB=$resolvedXkb)...")
+
+                // Must run on Looper thread for AChoreographer_getInstance()!
+                // Upstream lorieStartServer spawns its own pthread for dix_main() and returns promptly.
                 val ok = entry.start(arrayOf(":0", "-ac", "-nolisten", "tcp"))
+                started.set(ok)
+                startOk.set(ok)
                 if (!ok) {
-                    val errMsg = "CmdEntryPoint.start(:0) returned false"
+                    val errMsg = "CmdEntryPoint.start(:0) returned false (check xlorie-native.log / XKB_CONFIG_ROOT)."
                     log("ERROR", errMsg)
+                    appendNativeLog("ERROR: $errMsg")
                     _status.update { it.copy(serverRunning = false, socketBound = false, lastError = errMsg) }
+                } else {
+                    startNativeLogDrain(entry)
                 }
             } catch (err: Throwable) {
-                val errMsg = "X11 server thread crashed: ${err.message}"
+                val errMsg = "X11 start crashed: ${err::class.java.simpleName}: ${err.message}"
                 log("ERROR", errMsg)
+                appendNativeLog("CRASH: $errMsg")
                 _status.update { it.copy(serverRunning = false, socketBound = false, lastError = errMsg) }
+            } finally {
+                latch.countDown()
             }
-        }, "AeroDesk-X11-Server").apply {
-            isDaemon = true
-            start()
         }
 
-        // Wait up to 4 seconds for X0 Unix domain socket to appear
+        // Wait up to 4s for Looper startup call to finish
+        runCatching { latch.await(4, TimeUnit.SECONDS) }
+        if (!startOk.get()) return false
+
+        // Wait up to 4s for X0 Unix domain socket to appear
         var bound = false
         for (attempt in 1..40) {
             if (x11SocketFile.exists()) {
@@ -185,31 +302,61 @@ class NativeX11Engine(
             it.copy(
                 serverRunning = bound,
                 socketBound = bound,
-                surfaceWidth = widthPx,
-                surfaceHeight = heightPx,
+                surfaceWidth = safeW,
+                surfaceHeight = safeH,
                 lastError = if (bound) null else "Timed out waiting for ${x11SocketFile.absolutePath}"
             )
         }
 
         if (bound) {
             log("INFO", "Native X11 socket X0 bound cleanly at ${x11SocketFile.absolutePath}")
-            tryConnectClient()
-            activeSurface?.let { s ->
-                runCatching { entry.windowChanged(s) }
-                if (widthPx > 0 && heightPx > 0) {
-                    lorieView?.updateViewport(0, 0, widthPx, heightPx, widthPx, heightPx, 0)
-                    lorieView?.notifyWindowChange(widthPx, heightPx, 60, "AeroDesk")
+            handler.post {
+                tryConnectClient()
+                activeSurface?.let { s ->
+                    if (s.isValid) {
+                        runCatching { cmdEntryPoint?.windowChanged(s) }
+                        lorieView?.updateViewport(0, 0, safeW, safeH, safeW, safeH, 0)
+                        lorieView?.notifyWindowChange(safeW, safeH, 60, "AeroDesk")
+                    }
                 }
             }
         } else {
-            log("ERROR", "Native X11 socket X0 did not appear at ${x11SocketFile.absolutePath}")
+            val msg = "Native X11 socket X0 did not appear at ${x11SocketFile.absolutePath}"
+            log("ERROR", msg)
+            appendNativeLog("ERROR: $msg")
         }
         return bound
+    }
+
+    private fun startNativeLogDrain(entry: CmdEntryPoint) {
+        if (logDrainThread?.isAlive == true) return
+        val pfd: ParcelFileDescriptor = runCatching { entry.logcatOutput }.getOrNull() ?: return
+        logDrainThread = Thread({
+            runCatching {
+                ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                    BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8)).use { br ->
+                        var count = 0
+                        while (started.get() && count < 500) {
+                            val line = br.readLine() ?: break
+                            appendNativeLog(line)
+                            if (line.contains("Fatal", true) || line.contains("error", true) || line.contains("abort", true)) {
+                                log("ERROR", "[Xlorie] $line")
+                            }
+                            count++
+                        }
+                    }
+                }
+            }
+        }, "AeroDesk-X11-LogDrain").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun tryConnectClient() {
         val entry = cmdEntryPoint ?: return
         val lv = lorieView ?: return
+        if (lv.nativePtr == 0L) return
         if (lv.isConnected) {
             _status.update { it.copy(clientConnected = true) }
             return
@@ -227,24 +374,42 @@ class NativeX11Engine(
     }
 
     fun attachSurface(surface: Surface, width: Int, height: Int) {
+        val safeW = width.coerceAtLeast(1)
+        val safeH = height.coerceAtLeast(1)
+        if (!surface.isValid) return
         activeSurface = surface
-        _status.update { it.copy(surfaceWidth = width, surfaceHeight = height) }
-        if (!started.get()) {
-            startServer(width, height)
+        _status.update { it.copy(surfaceWidth = safeW, surfaceHeight = safeH) }
+        val h = ensureLooperHandler()
+        h.post {
+            if (!started.get()) {
+                // Only start server automatically if XKB assets exist; otherwise Wine launch will trigger it explicitly
+                if (resolveXkbConfigRoot(null) != null) {
+                    Thread({ startServer(safeW, safeH) }, "AeroDesk-X11-Attach").start()
+                }
+                return@post
+            }
+            if (surface.isValid) {
+                runCatching { cmdEntryPoint?.windowChanged(surface) }
+                lorieView?.let { lv ->
+                    if (lv.nativePtr != 0L) {
+                        lv.updateViewport(0, 0, safeW, safeH, safeW, safeH, 0)
+                        lv.notifyWindowChange(safeW, safeH, 60, "AeroDesk")
+                    }
+                }
+                tryConnectClient()
+            }
         }
-        runCatching { cmdEntryPoint?.windowChanged(surface) }
-        if (width > 0 && height > 0) {
-            lorieView?.updateViewport(0, 0, width, height, width, height, 0)
-            lorieView?.notifyWindowChange(width, height, 60, "AeroDesk")
-        }
-        tryConnectClient()
     }
 
     fun updateSurfaceSize(width: Int, height: Int) {
-        _status.update { it.copy(surfaceWidth = width, surfaceHeight = height) }
-        if (width > 0 && height > 0) {
-            lorieView?.updateViewport(0, 0, width, height, width, height, 0)
-            lorieView?.notifyWindowChange(width, height, 60, "AeroDesk")
+        val safeW = width.coerceAtLeast(1)
+        val safeH = height.coerceAtLeast(1)
+        _status.update { it.copy(surfaceWidth = safeW, surfaceHeight = safeH) }
+        lorieView?.let { lv ->
+            if (lv.nativePtr != 0L) {
+                lv.updateViewport(0, 0, safeW, safeH, safeW, safeH, 0)
+                lv.notifyWindowChange(safeW, safeH, 60, "AeroDesk")
+            }
         }
     }
 
@@ -254,11 +419,15 @@ class NativeX11Engine(
     }
 
     fun sendMouseEvent(x: Float, y: Float, button: Int, down: Boolean, relative: Boolean = false) {
-        lorieView?.injectMouseEvent(x, y, button, down, relative)
+        val lv = lorieView ?: return
+        if (lv.nativePtr == 0L) return
+        lv.injectMouseEvent(x, y, button, down, relative)
     }
 
     fun sendKeyEvent(keyCode: Int, down: Boolean, scanCode: Int = 0) {
-        lorieView?.injectKeyEvent(scanCode, keyCode, down)
+        val lv = lorieView ?: return
+        if (lv.nativePtr == 0L) return
+        lv.injectKeyEvent(scanCode, keyCode, down)
     }
 
     fun sendSpecialKey(keyCode: Int) {
@@ -268,23 +437,40 @@ class NativeX11Engine(
 
     fun sendText(text: String) {
         if (text.isEmpty()) return
-        lorieView?.injectTextEvent(text.toByteArray(StandardCharsets.UTF_8))
+        val lv = lorieView ?: return
+        if (lv.nativePtr == 0L) return
+        lv.injectTextEvent(text.toByteArray(StandardCharsets.UTF_8))
     }
 
     fun sendAndroidKey(event: KeyEvent): Boolean {
+        val lv = lorieView ?: return false
+        if (lv.nativePtr == 0L) return false
         val down = event.action == KeyEvent.ACTION_DOWN
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
-        return lorieView?.injectKeyEvent(event.scanCode, event.keyCode, down) ?: false
+        return lv.injectKeyEvent(event.scanCode, event.keyCode, down)
+    }
+
+    fun readNativeLogTail(maxLines: Int = 40): List<String> {
+        if (!nativeLogFile.exists() || !nativeLogFile.isFile) return emptyList()
+        return runCatching {
+            nativeLogFile.readLines().takeLast(maxLines)
+        }.getOrDefault(emptyList())
     }
 
     fun stopServer() {
         started.set(false)
         detachSurface()
-        runCatching { lorieView?.destroy() }
+        val lv = lorieView
         lorieView = null
+        val h = looperHandler
+        if (lv != null && h != null) {
+            h.post { runCatching { lv.destroy() } }
+        } else {
+            runCatching { lv?.destroy() }
+        }
         cmdEntryPoint = null
-        runCatching { serverThread?.interrupt() }
-        serverThread = null
+        runCatching { logDrainThread?.interrupt() }
+        logDrainThread = null
         runCatching {
             if (x11SocketFile.exists()) x11SocketFile.delete()
             File(x11TmpDir, ".X0-lock").takeIf { it.exists() }?.delete()

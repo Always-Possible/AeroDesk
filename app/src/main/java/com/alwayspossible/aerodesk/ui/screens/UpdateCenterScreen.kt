@@ -15,10 +15,16 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +33,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alwayspossible.aerodesk.BuildConfig
 import com.alwayspossible.aerodesk.manifests.PackInstallState
+import com.alwayspossible.aerodesk.manifests.PackStage
+import com.alwayspossible.aerodesk.manifests.RuntimePack
 import com.alwayspossible.aerodesk.privilege.PrivilegeKind
 import com.alwayspossible.aerodesk.state.AeroDeskController
 import com.alwayspossible.aerodesk.state.AeroDeskUiState
@@ -39,6 +47,7 @@ import com.alwayspossible.aerodesk.ui.components.Win11Switch
 import com.alwayspossible.aerodesk.ui.theme.AeroMonoFamily
 import com.alwayspossible.aerodesk.ui.theme.AeroSansFamily
 import com.alwayspossible.aerodesk.ui.theme.LocalAeroPalette
+import com.alwayspossible.aerodesk.update.PackUpdateEntry
 import com.alwayspossible.aerodesk.workspace.StorageFormatter
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -53,6 +62,34 @@ fun UpdateCenterScreen(
     val upd = state.updateState
     val p = state.personalization
     val isRoot = state.privilegeSnapshot?.activeProvider?.kind == PrivilegeKind.ROOT_SU
+    var pendingDeletePack by remember { mutableStateOf<RuntimePack?>(null) }
+
+    pendingDeletePack?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeletePack = null },
+            title = { Text("Delete ${target.name}?", fontFamily = AeroSansFamily) },
+            text = {
+                Text(
+                    "This stops any running session using ${target.id}, unmounts active binds, and deletes its rootfs files from internal storage.",
+                    fontFamily = AeroSansFamily,
+                    fontSize = 12.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeletePack = null
+                        controller.deletePack(target.id)
+                    }
+                ) { Text("Delete", color = palette.red, fontFamily = AeroSansFamily) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeletePack = null }) {
+                    Text("Cancel", fontFamily = AeroSansFamily)
+                }
+            }
+        )
+    }
 
     val lastCheckedText = if (upd.lastCheckedMs > 0L) {
         val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
@@ -144,10 +181,7 @@ fun UpdateCenterScreen(
                     appUpd.updateAvailable -> "${appUpd.tag} available"
                     else -> "Up to date"
                 },
-                color = when {
-                    appUpd?.updateAvailable == true -> palette.accent
-                    else -> palette.green
-                }
+                color = if (appUpd?.updateAvailable == true) palette.accent else palette.green
             )
         }
 
@@ -176,15 +210,14 @@ fun UpdateCenterScreen(
 
         val apkProg = upd.apkDownloadProgress
         if (apkProg != null) {
-            val ratio = if (apkProg.totalBytes > 0L) {
-                (apkProg.bytesRead.toFloat() / apkProg.totalBytes.toFloat()).coerceIn(0f, 1f)
-            } else 0.5f
-            val pct = if (apkProg.totalBytes > 0L) "${(ratio * 100).toInt()}%" else ""
-            val totalText = if (apkProg.totalBytes > 0L) " / ${StorageFormatter.formatBytes(apkProg.totalBytes)}" else ""
+            val ratio = (apkProg.progressPercent / 100f).coerceIn(0f, 1f)
+            val label = apkProg.detailText.ifBlank {
+                val totalText = if (apkProg.totalBytes > 0L) " / ${StorageFormatter.formatBytes(apkProg.totalBytes)}" else ""
+                "${apkProg.phase}: ${StorageFormatter.formatBytes(apkProg.bytesRead)}$totalText (${apkProg.progressPercent}%)" +
+                    if (apkProg.bytesPerSec > 0L) " · ${StorageFormatter.formatBytes(apkProg.bytesPerSec)}/s" else ""
+            }
             Text(
-                text = "${apkProg.phase}: ${StorageFormatter.formatBytes(apkProg.bytesRead)}$totalText" +
-                    (if (pct.isNotEmpty()) " ($pct)" else "") +
-                    if (apkProg.bytesPerSec > 0L) " · ${StorageFormatter.formatBytes(apkProg.bytesPerSec)}/s" else "",
+                text = label,
                 color = palette.accent,
                 fontFamily = AeroSansFamily,
                 fontSize = 10.sp
@@ -263,7 +296,7 @@ fun UpdateCenterScreen(
                 val inst = (state.packStates[pk.id] ?: PackInstallState.NOT_INSTALLED) == PackInstallState.INSTALLED
                 val placeholder = controller.packManager.isPlaceholderHash(pk.sha256) ||
                     controller.packManager.isPlaceholderUrl(pk.url)
-                com.alwayspossible.aerodesk.update.PackUpdateEntry(
+                PackUpdateEntry(
                     pack = pk,
                     installedVersion = instVer,
                     latestVersion = pk.version.ifBlank { if (placeholder) "Planned" else "Latest" },
@@ -277,13 +310,17 @@ fun UpdateCenterScreen(
         packRows.filter { it.pack.id in setOf("pack-linux-dev-arm64", "pack-adreno-turnip-arm64") || it.installed }
             .forEach { entry ->
                 val pk = entry.pack
+                val liveInstalled = (state.packStates[pk.id] ?: PackInstallState.NOT_INSTALLED) == PackInstallState.INSTALLED
+                val liveInstVer = state.packInstalledVersions[pk.id] ?: entry.installedVersion
+                val liveUpdateAvail = liveInstalled && !entry.isPlaceholder && pk.version.isNotBlank() &&
+                    (liveInstVer.isNullOrBlank() || liveInstVer != pk.version)
                 val progress = state.packProgress[pk.id]
                 val queuePos = state.queuedPackIds.indexOf(pk.id)
                 val statusMsg = state.packStatusMessages[pk.id]
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -291,15 +328,26 @@ fun UpdateCenterScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = pk.name,
+                                    color = palette.textPrimary,
+                                    fontFamily = AeroSansFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                if (liveInstalled && progress == null && queuePos < 0) {
+                                    StatusPill(
+                                        text = if (liveUpdateAvail) "Update Ready" else "Installed",
+                                        color = if (liveUpdateAvail) palette.accent else palette.green
+                                    )
+                                }
+                            }
                             Text(
-                                text = pk.name,
-                                color = palette.textPrimary,
-                                fontFamily = AeroSansFamily,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = "Installed: ${entry.installedVersion ?: if (entry.installed) "legacy" else "Not installed"}  ·  Latest: ${entry.latestVersion}" +
+                                text = "Installed: ${liveInstVer ?: if (liveInstalled) "legacy" else "Not installed"}  ·  Latest: ${entry.latestVersion}" +
                                     if (pk.approxSizeMb > 0L) "  ·  ${pk.approxSizeMb} MiB" else "",
                                 color = palette.textSecondary,
                                 fontFamily = AeroSansFamily,
@@ -307,38 +355,65 @@ fun UpdateCenterScreen(
                             )
                         }
 
-                        when {
-                            progress != null -> AeroOutlinedButton(
-                                text = "Cancel",
-                                textColor = palette.amber,
-                                onClick = { controller.cancelPackDownload(pk.id) }
-                            )
-                            queuePos >= 0 -> AeroOutlinedButton(
-                                text = "Queued (#${queuePos + 1})",
-                                textColor = palette.amber,
-                                onClick = { controller.cancelPackDownload(pk.id) }
-                            )
-                            entry.isPlaceholder -> StatusPill(text = "Planned", color = palette.textSecondary)
-                            entry.updateAvailable -> AeroButton(
-                                text = "Update Pack",
-                                onClick = { controller.updatePack(pk) }
-                            )
-                            !entry.installed -> AeroOutlinedButton(
-                                text = "Install",
-                                onClick = { controller.downloadAndVerifyPack(pk) }
-                            )
-                            else -> StatusPill(text = "Up to date", color = palette.green)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            when {
+                                progress != null -> AeroOutlinedButton(
+                                    text = "Cancel",
+                                    textColor = palette.amber,
+                                    onClick = { controller.cancelPackDownload(pk.id) }
+                                )
+                                queuePos >= 0 -> AeroOutlinedButton(
+                                    text = "Cancel (#${queuePos + 1})",
+                                    textColor = palette.amber,
+                                    onClick = { controller.cancelPackDownload(pk.id) }
+                                )
+                                entry.isPlaceholder -> StatusPill(text = "Planned", color = palette.textSecondary)
+                                liveUpdateAvail -> {
+                                    AeroButton(
+                                        text = "Update (${entry.latestVersion})",
+                                        onClick = { controller.updatePack(pk) }
+                                    )
+                                    AeroOutlinedButton(
+                                        text = "Delete",
+                                        textColor = palette.red,
+                                        onClick = { pendingDeletePack = pk }
+                                    )
+                                }
+                                liveInstalled -> {
+                                    AeroOutlinedButton(
+                                        text = "Repair",
+                                        onClick = { controller.repairPack(pk) }
+                                    )
+                                    AeroOutlinedButton(
+                                        text = "Delete",
+                                        textColor = palette.red,
+                                        onClick = { pendingDeletePack = pk }
+                                    )
+                                }
+                                else -> AeroButton(
+                                    text = "Install",
+                                    onClick = { controller.downloadAndVerifyPack(pk) }
+                                )
+                            }
                         }
                     }
 
                     if (progress != null) {
-                        val ratio = if (progress.totalBytes > 0L) {
-                            (progress.bytesRead.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f)
-                        } else 0.5f
+                        val ratio = (progress.progressPercent / 100f).coerceIn(0f, 1f)
+                        val stageLabel = when {
+                            progress.detailText.isNotBlank() -> progress.detailText
+                            progress.stage == PackStage.DOWNLOADING -> {
+                                val totalText = if (progress.totalBytes > 0L) " / ${StorageFormatter.formatBytes(progress.totalBytes)}" else ""
+                                "Downloading: ${StorageFormatter.formatBytes(progress.bytesRead)}$totalText · ${progress.progressPercent}%" +
+                                    if (progress.bytesPerSec > 0L) " · ${StorageFormatter.formatBytes(progress.bytesPerSec)}/s" else ""
+                            }
+                            else -> "${progress.phase}: ${progress.progressPercent}%"
+                        }
                         Text(
-                            text = "${progress.phase}: ${StorageFormatter.formatBytes(progress.bytesRead)}" +
-                                (if (progress.totalBytes > 0L) " / ${StorageFormatter.formatBytes(progress.totalBytes)}" else "") +
-                                if (progress.bytesPerSec > 0L) " · ${StorageFormatter.formatBytes(progress.bytesPerSec)}/s" else "",
+                            text = stageLabel,
                             color = palette.accent,
                             fontFamily = AeroSansFamily,
                             fontSize = 10.sp
@@ -347,12 +422,23 @@ fun UpdateCenterScreen(
                             progress = { ratio },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(4.dp)
+                                .height(5.dp)
                                 .clip(RoundedCornerShape(2.dp)),
-                            color = palette.accent,
+                            color = when (progress.stage) {
+                                PackStage.EXTRACTING -> palette.green
+                                PackStage.VERIFYING -> palette.amber
+                                else -> palette.accent
+                            },
                             trackColor = palette.border
                         )
-                    } else if (statusMsg != null && queuePos < 0) {
+                    } else if (queuePos >= 0) {
+                        Text(
+                            text = "Queued (#${queuePos + 1}) — waiting for active download...",
+                            color = palette.amber,
+                            fontFamily = AeroSansFamily,
+                            fontSize = 10.sp
+                        )
+                    } else if (statusMsg != null && !liveInstalled) {
                         Text(
                             text = statusMsg,
                             color = palette.textSecondary,

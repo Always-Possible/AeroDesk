@@ -280,7 +280,19 @@ class AeroDeskUpdater(
                 return@withContext Result.failure(IllegalStateException(msg))
             }
 
-            val actualSha = packManager.computeSha256(downloadedFile).lowercase()
+            val actualSha = packManager.computeSha256(downloadedFile) { bytesRead, totalBytes, pct ->
+                onProgress(
+                    PackProgress(
+                        bytesRead = bytesRead,
+                        totalBytes = totalBytes,
+                        bytesPerSec = 0L,
+                        phase = "Verifying SHA-256",
+                        stage = com.alwayspossible.aerodesk.manifests.PackStage.VERIFYING,
+                        progressPercent = pct,
+                        detailText = "Verifying SHA-256... $pct%"
+                    )
+                )
+            }.lowercase()
             val matches = MessageDigest.isEqual(
                 actualSha.toByteArray(StandardCharsets.UTF_8),
                 expectedSha.toByteArray(StandardCharsets.UTF_8)

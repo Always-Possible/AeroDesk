@@ -3,6 +3,26 @@
 # Preserve AeroDesk app, profiler, privilege bridge, host bridge, backend stubs, manifests, and native X11 JNI
 -keep class com.alwayspossible.aerodesk.** { *; }
 -keep class com.termux.x11.** { *; }
+-keep class com.termux.x11.LorieView$CriticalNativeProbe { *; }
+-keep class com.termux.x11.CmdEntryPoint$Listener { *; }
+-keep class com.termux.x11.LorieView$Callback { *; }
+-keepclasseswithmembers class com.termux.x11.LorieView {
+    public com.termux.x11.MainActivity activity;
+    void resetIme();
+    void setRendererViewport(int, int, int, int, float, float, float, float);
+    void setClipboardText(java.lang.String);
+    void requestClipboard();
+    void onSyncReply(int);
+}
+-keepclasseswithmembers class com.termux.x11.CmdEntryPoint {
+    void sendBroadcast();
+    void sendBroadcastDelayed();
+    void setDocumentTag(java.lang.String);
+}
+-keepclasseswithmembers class com.termux.x11.MainActivity {
+    public long lastServerHeartbeat;
+    public void clientConnectedStateChanged();
+}
 -keepclasseswithmembernames class * {
     native <methods>;
 }

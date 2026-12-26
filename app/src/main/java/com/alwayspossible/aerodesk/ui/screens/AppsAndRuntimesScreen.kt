@@ -402,15 +402,17 @@ fun AppsAndRuntimesScreen(
                     KeyValueRow("Licenses", pack.licenses.joinToString(", "))
 
                     if (progress != null) {
-                        val ratio = if (progress.totalBytes > 0L) {
-                            (progress.bytesRead.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f)
-                        } else 0.5f
-                        val pct = if (progress.totalBytes > 0L) "${(ratio * 100).toInt()}%" else ""
-                        val totalText = if (progress.totalBytes > 0L) " / ${StorageFormatter.formatBytes(progress.totalBytes)}" else ""
+                        val ratio = (progress.progressPercent / 100f).coerceIn(0f, 1f)
+                        val stageLabel = when {
+                            progress.detailText.isNotBlank() -> progress.detailText
+                            progress.totalBytes > 0L -> {
+                                "${progress.phase}: ${StorageFormatter.formatBytes(progress.bytesRead)} / ${StorageFormatter.formatBytes(progress.totalBytes)} · ${progress.progressPercent}%" +
+                                    if (progress.bytesPerSec > 0L) " · ${StorageFormatter.formatBytes(progress.bytesPerSec)}/s" else ""
+                            }
+                            else -> "${progress.phase}: ${StorageFormatter.formatBytes(progress.bytesRead)}"
+                        }
                         Text(
-                            text = "${progress.phase}: ${StorageFormatter.formatBytes(progress.bytesRead)}$totalText" +
-                                (if (pct.isNotEmpty()) " ($pct)" else "") +
-                                if (progress.bytesPerSec > 0L) " · ${StorageFormatter.formatBytes(progress.bytesPerSec)}/s" else "",
+                            text = stageLabel,
                             color = palette.accent,
                             fontSize = 10.sp
                         )
@@ -438,26 +440,27 @@ fun AppsAndRuntimesScreen(
                             }
                         )
                         val queuePos = state.queuedPackIds.indexOf(pack.id)
-                        if (progress != null) {
-                            AeroOutlinedButton(
+                        when {
+                            progress != null -> AeroOutlinedButton(
                                 text = "Cancel",
                                 textColor = palette.amber,
                                 onClick = { controller.cancelPackDownload(pack.id) }
                             )
-                        } else if (queuePos >= 0) {
-                            AeroOutlinedButton(
+                            queuePos >= 0 -> AeroOutlinedButton(
                                 text = "Queued (#${queuePos + 1})",
                                 textColor = palette.amber,
                                 onClick = { controller.cancelPackDownload(pack.id) }
                             )
-                        } else if (updateAvailable) {
-                            AeroButton(
-                                text = "Update Pack (${pack.version})",
+                            updateAvailable -> AeroButton(
+                                text = "Update (${pack.version})",
                                 onClick = { controller.updatePack(pack) }
                             )
-                        } else {
-                            AeroButton(
-                                text = "Install / Verify",
+                            packState == PackInstallState.INSTALLED -> AeroOutlinedButton(
+                                text = "Repair",
+                                onClick = { controller.repairPack(pack) }
+                            )
+                            else -> AeroButton(
+                                text = "Install",
                                 onClick = { controller.downloadAndVerifyPack(pack) }
                             )
                         }

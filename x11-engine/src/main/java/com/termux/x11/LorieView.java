@@ -22,6 +22,9 @@ public class LorieView {
 
     private long nativePtr = 0L;
     private Callback callback;
+    // Required by libXlorie nativeInit() GetFieldID(view, "activity", "Lcom/termux/x11/MainActivity;")
+    @SuppressWarnings("unused")
+    public MainActivity activity = new MainActivity();
 
     public LorieView() {
         this.nativePtr = nativeInit();

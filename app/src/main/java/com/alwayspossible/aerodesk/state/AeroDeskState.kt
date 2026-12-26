@@ -401,7 +401,10 @@ class AeroDeskController(
                 x11SocketFile = nativeX11Engine.x11SocketFile
             ),
             ensureX11Started = {
-                val ok = nativeX11Engine.startServer()
+                val wineDir = packManager.getInstalledPackDir(appContext, WineBackend.PACK_ID)
+                val xkbDir = wineDir?.let { File(it, "usr/share/X11/xkb") }
+                    ?.takeIf { it.isDirectory }?.absolutePath
+                val ok = nativeX11Engine.startServer(xkbConfigRoot = xkbDir)
                 _uiState.update { it.copy(x11Status = nativeX11Engine.status.value) }
                 ok
             },
@@ -451,7 +454,12 @@ class AeroDeskController(
             _uiState.update { it.copy(bootProgress = 0.75f) }
             refreshProfileAwait()
             _uiState.value.privilegeSnapshot?.activeProvider?.let { prov ->
-                scope.launch(Dispatchers.IO) { updater.consumeRootInstallLogIfPresent(prov) }
+                scope.launch(Dispatchers.IO) {
+                    AeroDiagnostics.collectHistoricalExitReasons(appContext)
+                    AeroDiagnostics.ingestNativeLogFile(nativeX11Engine.nativeLogFile, LogCategory.X11_ENGINE)
+                    updater.consumeRootInstallLogIfPresent(prov)
+                    AeroDiagnostics.captureRootCrashLogcat(prov)
+                }
             }
             refreshAndroidApps()
             startTelemetryPolling()
@@ -1127,12 +1135,28 @@ class AeroDeskController(
             val cleanedMsgs = state.packStatusMessages.filterNot { (id, msg) ->
                 updated[id] == PackInstallState.INSTALLED && msg.contains("cancelled", ignoreCase = true)
             }
+            val syncedPackUpdates = state.updateState.packUpdates.map { entry ->
+                val inst = updated[entry.pack.id] == PackInstallState.INSTALLED
+                val instVer = versions[entry.pack.id]
+                val updAvail = inst && !entry.isPlaceholder && entry.pack.version.isNotBlank() &&
+                    (instVer.isNullOrBlank() || instVer != entry.pack.version)
+                entry.copy(
+                    installed = inst,
+                    installedVersion = instVer,
+                    updateAvailable = updAvail
+                )
+            }
             state.copy(
                 packStates = updated,
                 packInstalledVersions = versions,
-                packStatusMessages = cleanedMsgs
+                packStatusMessages = cleanedMsgs,
+                updateState = state.updateState.copy(packUpdates = syncedPackUpdates)
             )
         }
+    }
+
+    fun repairPack(pack: RuntimePack) {
+        updatePack(pack)
     }
 
     fun downloadAndVerifyPack(pack: RuntimePack) {
@@ -2789,6 +2813,9 @@ class AeroDeskController(
             val x11LibOk = nativeX11Engine.ensureLibraryLoaded()
             val x11 = nativeX11Engine.status.value
             _uiState.update { it.copy(x11Status = x11) }
+            AeroDiagnostics.collectHistoricalExitReasons(appContext)
+            AeroDiagnostics.ingestNativeLogFile(nativeX11Engine.nativeLogFile, LogCategory.X11_ENGINE)
+            priv?.activeProvider?.let { AeroDiagnostics.captureRootCrashLogcat(it) }
             val linuxInstalled = packManager.getInstalledPackDir(appContext, LinuxDevBackend.PACK_ID) != null
             val linuxRunning = backends.filterIsInstance<LinuxDevBackend>().firstOrNull()?.isRunning() == true
             val manifestWine = s.packManifest?.packs?.firstOrNull { it.id == WineBackend.PACK_ID }
