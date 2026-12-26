@@ -78,6 +78,14 @@ object AeroDiagnostics {
     private const val CRASH_FILE_NAME = "last-crash.log"
     private const val PREFS_NAME = "aerodesk_diagnostics"
     private const val KEY_LAST_EXIT_TS = "last_recorded_exit_ts"
+    private const val KEY_CLEARED_AT_TS = "logs_cleared_at_ts"
+
+    private fun appLastUpdateTimeMs(context: Context): Long {
+        return runCatching {
+            val pi = context.applicationContext.packageManager.getPackageInfo(context.packageName, 0)
+            pi.lastUpdateTime
+        }.getOrDefault(0L)
+    }
 
     private val _state = MutableStateFlow(DiagnosticsSnapshot())
     val state: StateFlow<DiagnosticsSnapshot> = _state.asStateFlow()
@@ -127,13 +135,15 @@ object AeroDiagnostics {
             val appCtx = context.applicationContext
             val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
             val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val lastSeenTs = prefs.getLong(KEY_LAST_EXIT_TS, 0L)
-            var newestTs = lastSeenTs
+            val appUpdatedMs = appLastUpdateTimeMs(appCtx)
+            val clearedAtMs = prefs.getLong(KEY_CLEARED_AT_TS, 0L)
+            val minTs = maxOf(prefs.getLong(KEY_LAST_EXIT_TS, 0L), appUpdatedMs, clearedAtMs)
+            var newestTs = minTs
 
             val exits = am.getHistoricalProcessExitReasons(appCtx.packageName, 0, 5)
             for (info in exits) {
                 val ts = info.timestamp
-                if (ts <= lastSeenTs) continue
+                if (ts <= minTs) continue
                 if (ts > newestTs) newestTs = ts
 
                 val isCrash = info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
@@ -172,7 +182,7 @@ object AeroDiagnostics {
                     }
                 }
             }
-            if (newestTs > lastSeenTs) {
+            if (newestTs > minTs) {
                 prefs.edit().putLong(KEY_LAST_EXIT_TS, newestTs).apply()
             }
         }
@@ -194,23 +204,55 @@ object AeroDiagnostics {
         }
     }
 
-    suspend fun captureRootCrashLogcat(provider: PrivilegeProvider) {
+    suspend fun captureRootCrashLogcat(context: Context, provider: PrivilegeProvider) {
         if (provider.kind != PrivilegeKind.ROOT_SU) return
         runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val cutoffMs = maxOf(appLastUpdateTimeMs(context), prefs.getLong(KEY_CLEARED_AT_TS, 0L))
             val res = provider.exec("logcat -d -b crash -t 40 2>/dev/null || true", timeoutMs = 6_000L)
-            val lines = res.stdout.lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.startsWith("--------- beginning") }
-                .toList()
-            if (lines.isNotEmpty()) {
-                logWarn(LogCategory.APP_CRASHES, "--- logcat -b crash (last ${lines.size} lines) ---")
-                lines.takeLast(40).forEach { line ->
+            val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+            val parser = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+            val tsRegex = Regex("^(\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3})")
+
+            val freshLines = mutableListOf<String>()
+            var keepLine = true
+            for (raw in res.stdout.lineSequence()) {
+                val line = raw.trim()
+                if (line.isEmpty() || line.startsWith("--------- beginning")) continue
+                val m = tsRegex.find(line)
+                if (m != null) {
+                    val parsedMs = runCatching { parser.parse("$year-${m.groupValues[1]}")?.time }.getOrNull()
+                    keepLine = parsedMs == null || parsedMs >= cutoffMs
+                }
+                if (keepLine) freshLines.add(line)
+            }
+            if (freshLines.isNotEmpty()) {
+                logWarn(LogCategory.APP_CRASHES, "--- logcat -b crash (since install/clear: ${freshLines.size} lines) ---")
+                freshLines.takeLast(40).forEach { line ->
                     val lvl = if (line.contains("FATAL", true) || line.contains("SIG") || line.contains("Abort", true)) {
                         LogLevel.ERROR
                     } else LogLevel.WARN
                     log(LogCategory.APP_CRASHES, lvl, line.take(220))
                 }
             }
+        }
+    }
+
+    suspend fun clearAllLogs(context: Context, provider: PrivilegeProvider? = null) {
+        clearLogs()
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putLong(KEY_CLEARED_AT_TS, System.currentTimeMillis())
+                .putLong(KEY_LAST_EXIT_TS, System.currentTimeMillis())
+                .apply()
+        }
+        runCatching {
+            val nativeLog = File(File(context.applicationContext.filesDir, "logs"), "xlorie-native.log")
+            if (nativeLog.exists()) nativeLog.writeText("")
+        }
+        if (provider != null && provider.kind == PrivilegeKind.ROOT_SU) {
+            runCatching { provider.exec("logcat -b crash -c", timeoutMs = 4_000L) }
         }
     }
 

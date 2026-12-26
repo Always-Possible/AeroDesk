@@ -3,6 +3,7 @@
 package com.alwayspossible.aerodesk.x11
 
 import android.content.Context
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.Looper
@@ -59,6 +60,8 @@ class NativeX11SurfaceView(
 
     init {
         isOpaque = false
+        alpha = 0f
+        clipBounds = Rect(0, 0, 0, 0)
         isFocusable = true
         isFocusableInTouchMode = true
         surfaceTextureListener = this
@@ -66,6 +69,37 @@ class NativeX11SurfaceView(
 
     fun updateMappedWindows(windows: List<X11WindowInfo>) {
         mappedWindows = windows
+        // Hard clip & alpha guard so an empty rootless X11 surface can NEVER draw opaque black over AeroDesk
+        if (windows.isEmpty()) {
+            alpha = 0f
+            clipBounds = Rect(0, 0, 0, 0)
+        } else {
+            val viewW = width.coerceAtLeast(1)
+            val viewH = height.coerceAtLeast(1)
+            var minL = Int.MAX_VALUE
+            var minT = Int.MAX_VALUE
+            var maxR = 0
+            var maxB = 0
+            for (w in windows) {
+                val l = w.x.coerceIn(0, viewW)
+                val t = w.y.coerceIn(0, viewH)
+                val r = (w.x + w.width).coerceIn(0, viewW)
+                val b = (w.y + w.height).coerceIn(0, viewH)
+                if (r > l && b > t) {
+                    if (l < minL) minL = l
+                    if (t < minT) minT = t
+                    if (r > maxR) maxR = r
+                    if (b > maxB) maxB = b
+                }
+            }
+            if (maxR > minL && maxB > minT) {
+                clipBounds = Rect(minL, minT, maxR, maxB)
+                alpha = 1f
+            } else {
+                alpha = 0f
+                clipBounds = Rect(0, 0, 0, 0)
+            }
+        }
     }
 
     fun toggleSoftKeyboard() {
@@ -83,6 +117,7 @@ class NativeX11SurfaceView(
 
     override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
         engine.updateSurfaceSize(width.coerceAtLeast(1), height.coerceAtLeast(1))
+        updateMappedWindows(mappedWindows)
     }
 
     override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {

@@ -41,6 +41,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.shape.GenericShape
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -109,7 +112,8 @@ fun AeroDeskShell(
 
     LaunchedEffect(state.wineStatusToast) {
         if (state.wineStatusToast != null) {
-            delay(3_200L)
+            val isLong = state.wineStatusToast!!.length > 48
+            delay(if (isLong) 8_000L else 3_500L)
             controller.clearWineToast()
         }
     }
@@ -239,8 +243,26 @@ fun AeroDeskShell(
                             }
 
                         // Option A: Transparent Rootless Native X11 Overlay (strictly above wallpaper/desktop, below Taskbar/Start Menu)
+                        // Hard multi-rect clip ensures zero black rectangle ever covers wallpaper when 0 windows are mapped
+                        // or between two floating Win32 popups.
                         val x11OverlayActive = state.x11Status.serverRunning || state.x11Windows.isNotEmpty()
                         if (x11OverlayActive) {
+                            val mappedSnapshot = state.x11Windows
+                            val x11ClipShape = remember(mappedSnapshot) {
+                                GenericShape { size, _ ->
+                                    if (mappedSnapshot.isNotEmpty()) {
+                                        for (w in mappedSnapshot) {
+                                            val l = w.x.toFloat().coerceIn(0f, size.width)
+                                            val t = w.y.toFloat().coerceIn(0f, size.height)
+                                            val r = (w.x + w.width).toFloat().coerceIn(0f, size.width)
+                                            val b = (w.y + w.height).toFloat().coerceIn(0f, size.height)
+                                            if (r > l && b > t) {
+                                                addRect(Rect(l, t, r, b))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             AndroidView(
                                 factory = { ctx ->
                                     NativeX11SurfaceView(ctx, controller.nativeX11Engine).also { view ->
@@ -255,7 +277,13 @@ fun AeroDeskShell(
                                 onRelease = {
                                     x11SurfaceViewRef = null
                                 },
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        alpha = if (mappedSnapshot.isEmpty()) 0f else 1f
+                                        clip = true
+                                        shape = x11ClipShape
+                                    }
                             )
 
                             // Hybrid Style 2: Slim 28 dp Fluent dark glass title strip ONLY for undecorated Win32 windows.

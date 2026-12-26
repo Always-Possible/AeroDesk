@@ -51,12 +51,13 @@ class NativeX11Engine(
     private val onLog: (level: String, message: String) -> Unit = { _, _ -> }
 ) {
     private val appContext = context.applicationContext
+    private val canonicalFilesDir: File = runCatching { appContext.filesDir.canonicalFile }.getOrDefault(appContext.filesDir)
 
     // TMPDIR passed to libXlorie so it creates <x11TmpDir>/.X11-unix/X0
-    val x11TmpDir: File = File(appContext.filesDir, "x11-socket")
+    val x11TmpDir: File = File(canonicalFilesDir, "x11-socket")
     val x11UnixDir: File = File(x11TmpDir, ".X11-unix")
     val x11SocketFile: File = File(x11UnixDir, "X0")
-    val nativeLogFile: File = File(File(appContext.filesDir, "logs"), "xlorie-native.log")
+    val nativeLogFile: File = File(File(canonicalFilesDir, "logs"), "xlorie-native.log")
 
     private val _status = MutableStateFlow(NativeX11Status(socketPath = x11SocketFile.absolutePath))
     val status: StateFlow<NativeX11Status> = _status.asStateFlow()
@@ -151,7 +152,7 @@ class NativeX11Engine(
             if (!explicitRoot.isNullOrBlank()) add(explicitRoot)
             if (!preferredXkbRoot.isNullOrBlank()) add(preferredXkbRoot!!)
             // Installed runtime packs bundle full Debian XKB data
-            val installedBase = File(appContext.filesDir, "runtime-packs/installed")
+            val installedBase = File(canonicalFilesDir, "runtime-packs/installed")
             add(File(installedBase, "pack-adreno-turnip-arm64/usr/share/X11/xkb").absolutePath)
             add(File(installedBase, "pack-linux-dev-arm64/usr/share/X11/xkb").absolutePath)
             add("/usr/share/X11/xkb")

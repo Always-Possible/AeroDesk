@@ -458,7 +458,7 @@ class AeroDeskController(
                     AeroDiagnostics.collectHistoricalExitReasons(appContext)
                     AeroDiagnostics.ingestNativeLogFile(nativeX11Engine.nativeLogFile, LogCategory.X11_ENGINE)
                     updater.consumeRootInstallLogIfPresent(prov)
-                    AeroDiagnostics.captureRootCrashLogcat(prov)
+                    AeroDiagnostics.captureRootCrashLogcat(appContext, prov)
                 }
             }
             refreshAndroidApps()
@@ -2753,9 +2753,19 @@ class AeroDeskController(
         }
     }
 
+    fun clearAllDiagnosticsLogs() {
+        val provider = _uiState.value.privilegeSnapshot?.activeProvider
+        scope.launch(Dispatchers.IO) {
+            AeroDiagnostics.clearAllLogs(appContext, provider)
+        }
+    }
+
     fun startX11WindowWatcherLoop() {
         if (x11WindowPollJob?.isActive == true) return
         x11WindowPollJob = scope.launch(Dispatchers.IO) {
+            val watchStartedMs = System.currentTimeMillis()
+            var warnedNoWindow = false
+            var everMappedWindow = false
             while (true) {
                 val wineBackend = backends.filterIsInstance<WineBackend>().firstOrNull()
                 if (wineBackend == null || !wineBackend.isRunning()) {
@@ -2763,7 +2773,48 @@ class AeroDeskController(
                     break
                 }
                 val file = wineBackend.getX11WindowStateFile()
-                val list = if (file != null) X11WindowListParser.parseFile(file) else emptyList()
+                var list = if (file != null && file.exists() && file.canRead()) {
+                    X11WindowListParser.parseFile(file)
+                } else emptyList()
+
+                // ROOT_SU fallback if /tmp/aerodesk-x11-windows.json was written root-only (0600)
+                if (list.isEmpty() && file != null) {
+                    val provider = _uiState.value.privilegeSnapshot?.activeProvider
+                    if (provider != null && provider.kind == PrivilegeKind.ROOT_SU) {
+                        val fp = file.absolutePath.replace("'", "'\\''")
+                        val res = runCatching {
+                            provider.exec(
+                                "if [ -f '$fp' ]; then chmod 0644 '$fp' 2>/dev/null || true; cat '$fp'; fi",
+                                timeoutMs = 2_000L
+                            )
+                        }.getOrNull()
+                        val raw = res?.stdout?.trim().orEmpty()
+                        if (raw.startsWith("{")) {
+                            list = runCatching { X11WindowListParser.parseJson(raw) }.getOrDefault(emptyList())
+                        }
+                    }
+                }
+
+                if (list.isNotEmpty()) {
+                    everMappedWindow = true
+                }
+
+                if (!everMappedWindow && !warnedNoWindow && System.currentTimeMillis() - watchStartedMs >= 15_000L) {
+                    warnedNoWindow = true
+                    val tailErr = wineBackend.readRecentLogs()
+                        .lastOrNull {
+                            it.contains("error", true) || it.contains("not owned", true) ||
+                                it.contains("failed", true) || it.contains("err:", true)
+                        } ?: wineBackend.readRecentLogs().lastOrNull()
+                    val msg = if (!tailErr.isNullOrBlank()) {
+                        "No Win32 window after 15s: ${tailErr.take(90)} (check Diagnostics & Logs)"
+                    } else {
+                        "No Win32 window mapped after 15s — check Settings -> Diagnostics & Logs"
+                    }
+                    AeroDiagnostics.logWarn(LogCategory.WINE_BOX64, msg)
+                    _uiState.update { it.copy(wineStatusToast = msg) }
+                }
+
                 _uiState.update {
                     it.copy(
                         x11Windows = list,
@@ -2815,7 +2866,7 @@ class AeroDeskController(
             _uiState.update { it.copy(x11Status = x11) }
             AeroDiagnostics.collectHistoricalExitReasons(appContext)
             AeroDiagnostics.ingestNativeLogFile(nativeX11Engine.nativeLogFile, LogCategory.X11_ENGINE)
-            priv?.activeProvider?.let { AeroDiagnostics.captureRootCrashLogcat(it) }
+            priv?.activeProvider?.let { AeroDiagnostics.captureRootCrashLogcat(appContext, it) }
             val linuxInstalled = packManager.getInstalledPackDir(appContext, LinuxDevBackend.PACK_ID) != null
             val linuxRunning = backends.filterIsInstance<LinuxDevBackend>().firstOrNull()?.isRunning() == true
             val manifestWine = s.packManifest?.packs?.firstOrNull { it.id == WineBackend.PACK_ID }

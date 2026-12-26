@@ -229,8 +229,8 @@ fun DiagnosticsScreen(controller: AeroDeskController) {
                 text = "Clear Logs",
                 textColor = palette.red,
                 onClick = {
-                    AeroDiagnostics.clearLogs()
-                    actionNotice = "Logs cleared."
+                    controller.clearAllDiagnosticsLogs()
+                    actionNotice = "Logs and crash buffer cleared."
                 }
             )
         }

@@ -182,19 +182,31 @@ class WineBackend(
 
         activePackDir = packDir
         val rootPath = packDir.canonicalPath
-        val workspaceDir = File(context.filesDir, "desktop-fs").apply { mkdirs() }
+        val workspaceDir = File(context.filesDir.canonicalFile, "desktop-fs").apply { mkdirs() }
+        val hostX11Dir = run {
+            val candA = File(endpoint.socketDir)
+            val candB = File(endpoint.socketDir, ".X11-unix")
+            val candC = File(endpoint.socketFile).parentFile
+            when {
+                File(candA, "X0").exists() -> candA.canonicalPath
+                File(candB, "X0").exists() -> candB.canonicalPath
+                candC != null && File(candC, "X0").exists() -> candC.canonicalPath
+                else -> candA.canonicalPath
+            }
+        }
         val phoneDir = File("/storage/emulated/0")
         val hasPhoneDir = phoneDir.exists() && phoneDir.isDirectory
         val targetExe = command?.trim()?.takeIf { it.isNotEmpty() }
 
-        onOutput("[wine-x11] Preparing rootless chroot bind mounts for $rootPath...")
+        onOutput("[wine-x11] Preparing rootless chroot bind mounts (X11=$hostX11Dir -> /tmp/.X11-unix)...")
         val mountScript = buildString {
             appendLine("set -e")
             appendLine("R='${shQuote(rootPath)}'")
             appendLine("W='${shQuote(workspaceDir.canonicalPath)}'")
-            appendLine("X='${shQuote(endpoint.socketDir)}'")
-            appendLine("mkdir -p \"\$R/proc\" \"\$R/sys\" \"\$R/dev\" \"\$R/dev/pts\" \"\$R/dev/shm\" \"\$R/tmp\" \"\$R/tmp/.X11-unix\" \"\$R/tmp/runtime-root\" \"\$R/workspace\" \"\$R/mnt/phone\" \"\$R/etc\" \"\$R/root/.wine\"")
-            appendLine("chmod 1777 \"\$R/tmp\" 2>/dev/null || true")
+            appendLine("X='${shQuote(hostX11Dir)}'")
+            appendLine("mkdir -p \"\$R/proc\" \"\$R/sys\" \"\$R/dev\" \"\$R/dev/pts\" \"\$R/dev/shm\" \"\$R/tmp\" \"\$R/tmp/.X11-unix\" \"\$R/tmp/runtime-root\" \"\$R/workspace\" \"\$R/mnt/phone\" \"\$R/etc\" \"\$R/root/.wine/dosdevices\"")
+            appendLine("chown -R 0:0 \"\$R/root\" \"\$R/root/.wine\" \"\$R/tmp/runtime-root\" 2>/dev/null || true")
+            appendLine("chmod 1777 \"\$R/tmp\" \"\$R/tmp/.X11-unix\" 2>/dev/null || true")
             appendLine("chmod 0700 \"\$R/tmp/runtime-root\" 2>/dev/null || true")
             appendLine("if [ ! -s \"\$R/etc/resolv.conf\" ]; then printf 'nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n' > \"\$R/etc/resolv.conf\"; fi")
             appendLine("if ! grep -qsE '^127\\.0\\.0\\.1[[:space:]]+localhost' \"\$R/etc/hosts\" 2>/dev/null; then printf '127.0.0.1 localhost\\n::1 localhost ip6-localhost ip6-loopback\\n' >> \"\$R/etc/hosts\"; fi")
@@ -204,20 +216,26 @@ class WineBackend(
             appendLine("mountpoint -q \"\$R/dev/pts\" || mount --bind /dev/pts \"\$R/dev/pts\"")
             appendLine("mountpoint -q \"\$R/dev/shm\" || mount -t tmpfs -o mode=1777,size=256m tmpfs \"\$R/dev/shm\"")
             appendLine("chmod 1777 \"\$R/dev/shm\" 2>/dev/null || true")
-            appendLine("mountpoint -q \"\$R/tmp/.X11-unix\" || mount --bind \"\$X\" \"\$R/tmp/.X11-unix\"")
-            appendLine("mountpoint -q \"\$R/workspace\" || mount --bind \"\$W\" \"\$R/workspace\"")
+            appendLine("if ! mountpoint -q \"\$R/tmp/.X11-unix\"; then mount --bind \"\$X\" \"\$R/tmp/.X11-unix\"; fi")
+            appendLine("if [ ! -S \"\$R/tmp/.X11-unix/X0\" ]; then echo \"ERROR: X11 socket \$R/tmp/.X11-unix/X0 missing after bind mount (src=\$X)\" >&2; ls -la \"\$X\" \"\$R/tmp/.X11-unix\" >&2 || true; exit 41; fi")
+            appendLine("if ! mountpoint -q \"\$R/workspace\"; then mount --bind \"\$W\" \"\$R/workspace\"; fi")
             if (hasPhoneDir) {
                 appendLine("if [ -d /storage/emulated/0 ]; then mountpoint -q \"\$R/mnt/phone\" || mount --bind /storage/emulated/0 \"\$R/mnt/phone\" 2>/dev/null || true; fi")
             }
+            // Ensure Wine dosdevices symlinks exist and are owned cleanly by root (0:0)
+            appendLine("ln -sfn /mnt/phone \"\$R/root/.wine/dosdevices/d:\" 2>/dev/null || true")
+            appendLine("ln -sfn /workspace \"\$R/root/.wine/dosdevices/z:\" 2>/dev/null || true")
+            appendLine("chown -h 0:0 \"\$R/root/.wine/dosdevices/d:\" \"\$R/root/.wine/dosdevices/z:\" 2>/dev/null || true")
         }
 
         val mountRes = provider.exec(mountScript, timeoutMs = 15_000L)
         if (mountRes.exitCode != 0) {
-            val err = mountRes.stderr.ifBlank { "mount failed (exit ${mountRes.exitCode})" }
+            val err = (mountRes.stderr.ifBlank { mountRes.stdout }).ifBlank { "mount failed (exit ${mountRes.exitCode})" }
             onOutput("[wine-x11] Mount error: $err")
             safeUnmountAll(provider, packDir, onOutput)
             return@withContext BackendLaunchResult(launched = false, message = "Mount failed: $err")
         }
+        onOutput("[wine-x11] Verified /tmp/.X11-unix/X0 socket and /workspace bind mount.")
 
         // Execute the pack's own /opt/aerodesk/start-wine.sh directly inside sanitized env -i chroot
         val argPart = if (targetExe != null) " '${shQuote(targetExe)}'" else ""
@@ -374,10 +392,12 @@ class WineBackend(
             appendLine("  EM=\$(od -An -t u2 -j 18 -N 2 \"\$R/opt/aerodesk/wine/bin/wine\" 2>/dev/null | tr -d '[:space:]' || true)")
             appendLine("  if [ \"\$EM\" = \"62\" ]; then echo 'ARCH:x86-64'; elif [ \"\$EM\" = \"183\" ]; then echo 'ARCH:aarch64'; else echo \"ARCH:elf-\$EM\"; fi")
             appendLine("else echo 'ARCH:missing'; fi")
+            appendLine("if [ -f \"\$R/tmp/aerodesk-x11-windows.json\" ]; then chmod 0644 \"\$R/tmp/aerodesk-x11-windows.json\" 2>/dev/null || true; fi")
             appendLine("if [ -x \"\$R/usr/local/bin/box64\" ]; then")
-            appendLine("  BV=\$(chroot \"\$R\" /usr/local/bin/box64 --version 2>/dev/null | head -n1 || echo 'present')")
+            appendLine("  BV=\$(chroot \"\$R\" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root /usr/local/bin/box64 --version 2>&1 | grep -m1 -i 'Box64' || chroot \"\$R\" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root /usr/local/bin/box64 --version 2>&1 | head -n1 || echo 'present')")
             appendLine("  echo \"BOX64:\$BV\"")
             appendLine("else echo 'BOX64:missing'; fi")
+            appendLine("if [ -S \"\$R/tmp/.X11-unix/X0\" ]; then echo 'X11SOCK:1'; else echo 'X11SOCK:0'; fi")
         }
         val res = provider.exec(probeScript, timeoutMs = 8_000L)
         val mounts = linkedMapOf<String, Boolean>()
@@ -390,7 +410,8 @@ class WineBackend(
                     if (kv.size == 2) mounts["/${kv[0]}"] = kv[1] == "1"
                 }
                 line.startsWith("ARCH:") -> arch = line.removePrefix("ARCH:").trim()
-                line.startsWith("BOX64:") -> box64 = line.removePrefix("BOX64:").trim()
+                line.startsWith("BOX64:") -> box64 = line.removePrefix("BOX64:").trim().ifBlank { "installed (no version output)" }
+                line.startsWith("X11SOCK:") -> mounts["X11 X0 socket"] = line.removePrefix("X11SOCK:").trim() == "1"
             }
         }
         WineDiagnosticSnapshot(
