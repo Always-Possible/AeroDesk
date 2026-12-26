@@ -78,7 +78,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: x11-engine/src/main/jniLibs/arm64-v8a/libXlorie.so
-          key: xlorie-arm64-v8a-608e1825e1a76fe55f82ae3cedd53266a1a03d44-v2
+          key: xlorie-arm64-v8a-608e1825e1a76fe55f82ae3cedd53266a1a03d44-v3
 
       - name: Build native ARM64 libXlorie.so (on cache miss)
         if: steps.xlorie_cache.outputs.cache-hit != 'true'
@@ -94,11 +94,11 @@ jobs:
           git clone --filter=blob:none --no-checkout https://github.com/termux/termux-x11.git "${X11_SRC}"
           git -C "${X11_SRC}" checkout 608e1825e1a76fe55f82ae3cedd53266a1a03d44
           git -C "${X11_SRC}" submodule update --init --recursive --jobs 8 --depth 1
-          # Patch lorieStartServer to enforce strict process-lifetime singleton (prevents dix_main re-entry SIGSEGV at 0x70)
-          python3 - "${X11_SRC}/lorie/src/main/cpp/lorie/cmdentrypoint.cpp" <<'PY'
+          # Patch lorieStartServer (singleton guard) and renderer.cpp (frame & non-black pixel telemetry)
+          python3 - "${X11_SRC}/lorie/src/main/cpp/lorie/cmdentrypoint.cpp" "${X11_SRC}/lorie/src/main/cpp/lorie/renderer.cpp" <<'PY'
           import sys
-          p = sys.argv[1]
-          txt = open(p, "r", encoding="utf-8").read()
+          p_cmd, p_ren = sys.argv[1], sys.argv[2]
+          txt = open(p_cmd, "r", encoding="utf-8").read()
           old_sig = "bool lorieStartServer(int serverArgc, char** serverArgv, JavaVM* javaVm, const lorieServerHost* serverHost) {\n    pthread_t t;"
           new_sig = (
               "static pthread_mutex_t g_lorie_lock = PTHREAD_MUTEX_INITIALIZER;\n"
@@ -116,7 +116,6 @@ jobs:
           )
           assert old_sig in txt, "lorieStartServer signature not found in cmdentrypoint.cpp"
           txt = txt.replace(old_sig, new_sig, 1)
-          # If pre-flight checks fail before pthread_create, reset g_lorie_started so a valid retry works
           old_xkb_fail = (
               "    if (!getenv(\"XKB_CONFIG_ROOT\")) {\n"
               "        char* error = (char*) \"$XKB_CONFIG_ROOT is not set. Normally it is pointing to /usr/share/X11/xkb of a container.\";\n"
@@ -132,8 +131,48 @@ jobs:
           )
           assert old_xkb_fail in txt, "XKB_CONFIG_ROOT fail block not found"
           txt = txt.replace(old_xkb_fail, new_xkb_fail, 1)
-          open(p, "w", encoding="utf-8").write(txt)
+          open(p_cmd, "w", encoding="utf-8").write(txt)
           print("Patched lorieStartServer with process-lifetime singleton guard.")
+
+          rtxt = open(p_ren, "r", encoding="utf-8").read()
+          old_swap = (
+              "    if (eglSwapBuffers(egl_display, sfc) != EGL_TRUE)\n"
+              "        printEglError(\"Failed to swap buffers\", __LINE__);"
+          )
+          new_swap = (
+              "    {\n"
+              "        static unsigned long g_frames_presented = 0;\n"
+              "        static bool g_first_checked = false;\n"
+              "        if (!g_first_checked && win) {\n"
+              "            int rw = ANativeWindow_getWidth(win);\n"
+              "            int rh = ANativeWindow_getHeight(win);\n"
+              "            if (rw > 4 && rh > 4) {\n"
+              "                unsigned char px[4] = {0, 0, 0, 0};\n"
+              "                int non_black = 0;\n"
+              "                for (int sy = 1; sy <= 3; sy++) {\n"
+              "                    for (int sx = 1; sx <= 3; sx++) {\n"
+              "                        glReadPixels((rw * sx) / 4, (rh * sy) / 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);\n"
+              "                        if (px[0] > 4 || px[1] > 4 || px[2] > 4) non_black++;\n"
+              "                    }\n"
+              "                }\n"
+              "                log(\"Xlorie: first_frame_presented %dx%d non_black_sample=%d/9\", rw, rh, non_black);\n"
+              "                if (non_black > 0) g_first_checked = true;\n"
+              "            }\n"
+              "        }\n"
+              "        if (eglSwapBuffers(egl_display, sfc) != EGL_TRUE) {\n"
+              "            printEglError(\"Failed to swap buffers\", __LINE__);\n"
+              "        } else {\n"
+              "            g_frames_presented++;\n"
+              "            if (g_frames_presented == 1 || g_frames_presented % 60 == 0) {\n"
+              "                log(\"Xlorie: frames_presented=%lu\", g_frames_presented);\n"
+              "            }\n"
+              "        }\n"
+              "    }"
+          )
+          assert old_swap in rtxt, "eglSwapBuffers block not found in renderer.cpp"
+          rtxt = rtxt.replace(old_swap, new_swap, 1)
+          open(p_ren, "w", encoding="utf-8").write(rtxt)
+          print("Patched renderer.cpp with frame & non-black pixel telemetry.")
           PY
           # Build strictly arm64-v8a to keep CI fast and lean
           python3 - "${X11_SRC}/lorie/build.gradle" <<'PY'

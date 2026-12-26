@@ -39,6 +39,8 @@ class NativeX11SurfaceView(
     @Volatile
     private var forceFullSurface: Boolean = false
     @Volatile
+    private var suppressedByShell: Boolean = false
+    @Volatile
     private var surfaceInitialized: Boolean = false
     var onWindowTouched: ((X11WindowInfo) -> Unit)? = null
 
@@ -71,9 +73,36 @@ class NativeX11SurfaceView(
         surfaceTextureListener = this
     }
 
-    fun updateMappedWindows(windows: List<X11WindowInfo>, forceShowFull: Boolean = false) {
+    private fun scaleFactors(): Pair<Float, Float> {
+        val st = engine.status.value
+        val vw = width.coerceAtLeast(1).toFloat()
+        val vh = height.coerceAtLeast(1).toFloat()
+        val xw = (if (st.xorgWidth > 0) st.xorgWidth else width).coerceAtLeast(1).toFloat()
+        val xh = (if (st.xorgHeight > 0) st.xorgHeight else height).coerceAtLeast(1).toFloat()
+        return (vw / xw) to (vh / xh)
+    }
+
+    private fun toX11Coords(viewX: Float, viewY: Float): Pair<Float, Float> {
+        val (sx, sy) = scaleFactors()
+        return (viewX / sx) to (viewY / sy)
+    }
+
+    fun updateMappedWindows(
+        windows: List<X11WindowInfo>,
+        forceShowFull: Boolean = false,
+        suppressed: Boolean = false
+    ) {
         mappedWindows = windows
         forceFullSurface = forceShowFull
+        suppressedByShell = suppressed
+        if (suppressed && !forceShowFull) {
+            if (surfaceInitialized) {
+                clipBounds = Rect(0, 0, 0, 0)
+            }
+            alpha = 0f
+            invalidate()
+            return
+        }
         if (forceShowFull) {
             clipBounds = null
             alpha = 1f
@@ -92,15 +121,16 @@ class NativeX11SurfaceView(
         } else {
             val viewW = width.coerceAtLeast(1)
             val viewH = height.coerceAtLeast(1)
+            val (sx, sy) = scaleFactors()
             var minL = Int.MAX_VALUE
             var minT = Int.MAX_VALUE
             var maxR = 0
             var maxB = 0
             for (w in windows) {
-                val l = w.x.coerceIn(0, viewW)
-                val t = w.y.coerceIn(0, viewH)
-                val r = (w.x + w.width).coerceIn(0, viewW)
-                val b = (w.y + w.height).coerceIn(0, viewH)
+                val l = (w.x * sx).toInt().coerceIn(0, viewW)
+                val t = (w.y * sy).toInt().coerceIn(0, viewH)
+                val r = ((w.x + w.width) * sx).toInt().coerceIn(0, viewW)
+                val b = ((w.y + w.height) * sy).toInt().coerceIn(0, viewH)
                 if (r > l && b > t) {
                     if (l < minL) minL = l
                     if (t < minT) minT = t
@@ -131,13 +161,13 @@ class NativeX11SurfaceView(
         boundSurface = s
         surfaceInitialized = true
         engine.attachSurface(s, width.coerceAtLeast(1), height.coerceAtLeast(1))
-        updateMappedWindows(mappedWindows, forceFullSurface)
+        updateMappedWindows(mappedWindows, forceFullSurface, suppressedByShell)
     }
 
     override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
         surfaceInitialized = true
         engine.updateSurfaceSize(width.coerceAtLeast(1), height.coerceAtLeast(1))
-        updateMappedWindows(mappedWindows, forceFullSurface)
+        updateMappedWindows(mappedWindows, forceFullSurface, suppressedByShell)
     }
 
     override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
@@ -151,7 +181,9 @@ class NativeX11SurfaceView(
     override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val hit = mappedWindows.lastOrNull { it.contains(event.x, event.y) }
+        if (suppressedByShell && !forceFullSurface) return false
+        val (x11X, x11Y) = toX11Coords(event.x, event.y)
+        val hit = mappedWindows.lastOrNull { it.contains(x11X, x11Y) }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (hit == null && !forceFullSurface) {
@@ -161,15 +193,15 @@ class NativeX11SurfaceView(
                 owningGesture = true
                 requestFocus()
                 hit?.let { onWindowTouched?.invoke(it) }
-                downX = event.x
-                downY = event.y
+                downX = x11X
+                downY = x11Y
                 downTimeMs = System.currentTimeMillis()
                 dragging = false
                 longPressFired = false
                 twoFingerDown = false
                 twoFingerMoved = false
                 mainHandler.postDelayed(longPressRunnable, 480L)
-                engine.sendMouseEvent(event.x, event.y, 0, false)
+                engine.sendMouseEvent(x11X, x11Y, 0, false)
                 return true
             }
 
@@ -181,7 +213,7 @@ class NativeX11SurfaceView(
                     twoFingerMoved = false
                     lastScrollY = (event.getY(0) + event.getY(1)) * 0.5f
                     if (dragging) {
-                        engine.sendMouseEvent(event.x, event.y, NativeX11Engine.BUTTON_LEFT, false)
+                        engine.sendMouseEvent(x11X, x11Y, NativeX11Engine.BUTTON_LEFT, false)
                         dragging = false
                     }
                 }
@@ -201,12 +233,12 @@ class NativeX11SurfaceView(
                     return true
                 }
                 if (longPressFired) return true
-                if (!dragging && hypot(event.x - downX, event.y - downY) > 12f) {
+                if (!dragging && hypot(x11X - downX, x11Y - downY) > 10f) {
                     mainHandler.removeCallbacks(longPressRunnable)
                     dragging = true
                     engine.sendMouseEvent(downX, downY, NativeX11Engine.BUTTON_LEFT, true)
                 }
-                engine.sendMouseEvent(event.x, event.y, 0, false)
+                engine.sendMouseEvent(x11X, x11Y, 0, false)
                 return true
             }
 
@@ -227,13 +259,13 @@ class NativeX11SurfaceView(
                     !longPressFired && !twoFingerDown && !twoFingerMoved
                 ) {
                     if (dragging) {
-                        engine.sendMouseEvent(event.x, event.y, NativeX11Engine.BUTTON_LEFT, false)
+                        engine.sendMouseEvent(x11X, x11Y, NativeX11Engine.BUTTON_LEFT, false)
                     } else if (System.currentTimeMillis() - downTimeMs < 480L) {
-                        engine.sendMouseEvent(event.x, event.y, NativeX11Engine.BUTTON_LEFT, true)
-                        engine.sendMouseEvent(event.x, event.y, NativeX11Engine.BUTTON_LEFT, false)
+                        engine.sendMouseEvent(x11X, x11Y, NativeX11Engine.BUTTON_LEFT, true)
+                        engine.sendMouseEvent(x11X, x11Y, NativeX11Engine.BUTTON_LEFT, false)
                     }
                 } else if (dragging) {
-                    engine.sendMouseEvent(event.x, event.y, NativeX11Engine.BUTTON_LEFT, false)
+                    engine.sendMouseEvent(x11X, x11Y, NativeX11Engine.BUTTON_LEFT, false)
                 }
                 owningGesture = false
                 dragging = false

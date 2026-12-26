@@ -33,6 +33,8 @@ data class NativeX11Status(
     val socketPath: String = "",
     val surfaceWidth: Int = 0,
     val surfaceHeight: Int = 0,
+    val xorgWidth: Int = 0,
+    val xorgHeight: Int = 0,
     val lastError: String? = null
 )
 
@@ -208,13 +210,50 @@ class NativeX11Engine(
         }
     }
 
+    private fun computeLogicalXorgSize(viewW: Int, viewH: Int): Pair<Int, Int> {
+        val safeW = viewW.coerceAtLeast(640)
+        val safeH = viewH.coerceAtLeast(480)
+        // Half-scale landscape resolution aligned to CVT_H_GRANULARITY (8) for comfortable HiDPI Win32 dialogs
+        val xorgW = ((safeW / 2) and 7.inv()).coerceAtLeast(640)
+        val xorgH = ((safeH / 2) and 1.inv()).coerceAtLeast(480)
+        return xorgW to xorgH
+    }
+
+    private fun pushSurfaceAndWindowChange(viewW: Int, viewH: Int, reason: String) {
+        val safeW = viewW.coerceAtLeast(1)
+        val safeH = viewH.coerceAtLeast(1)
+        val (xorgW, xorgH) = computeLogicalXorgSize(safeW, safeH)
+        _status.update {
+            it.copy(
+                surfaceWidth = safeW,
+                surfaceHeight = safeH,
+                xorgWidth = xorgW,
+                xorgHeight = xorgH
+            )
+        }
+        val surface = activeSurface
+        val validSurface = surface != null && surface.isValid
+        if (validSurface) {
+            runCatching { globalCmdEntryPoint?.windowChanged(surface) }
+        }
+        val lv = globalLorieView
+        if (lv != null && lv.nativePtr != 0L) {
+            lv.updateViewport(0, 0, safeW, safeH, xorgW, xorgH, 0)
+            lv.notifyWindowChange(xorgW, xorgH, 60, "AeroDesk")
+        }
+        val msg = "surfaceChanged(valid=$validSurface, view=${safeW}x${safeH}) -> sendWindowChange(xorg=${xorgW}x${xorgH}, 60Hz) [$reason]"
+        log("INFO", msg)
+        appendNativeLog(msg)
+    }
+
     fun startServer(
         widthPx: Int = 1280,
         heightPx: Int = 720,
         xkbConfigRoot: String? = null
     ): Boolean = synchronized(globalStartLock) {
-        val safeW = widthPx.coerceAtLeast(1)
-        val safeH = heightPx.coerceAtLeast(1)
+        val stNow = _status.value
+        val safeW = (if (stNow.surfaceWidth > 0) stNow.surfaceWidth else widthPx).coerceAtLeast(1)
+        val safeH = (if (stNow.surfaceHeight > 0) stNow.surfaceHeight else heightPx).coerceAtLeast(1)
 
         // Strict process-lifetime singleton: dix_main() MUST execute AT MOST ONCE per Android OS process
         if (globalServerStarted.get()) {
@@ -225,8 +264,8 @@ class NativeX11Engine(
                     serverRunning = boundNow,
                     socketBound = boundNow,
                     clientConnected = globalLorieView?.isConnected == true,
-                    surfaceWidth = if (it.surfaceWidth > 0) it.surfaceWidth else safeW,
-                    surfaceHeight = if (it.surfaceHeight > 0) it.surfaceHeight else safeH
+                    surfaceWidth = safeW,
+                    surfaceHeight = safeH
                 )
             }
             if (boundNow) {
@@ -234,17 +273,7 @@ class NativeX11Engine(
                 val h = ensureLooperHandler()
                 h.post {
                     tryConnectClient()
-                    activeSurface?.let { s ->
-                        if (s.isValid) {
-                            runCatching { globalCmdEntryPoint?.windowChanged(s) }
-                            globalLorieView?.let { lv ->
-                                if (lv.nativePtr != 0L) {
-                                    lv.updateViewport(0, 0, safeW, safeH, safeW, safeH, 0)
-                                    lv.notifyWindowChange(safeW, safeH, 60, "AeroDesk")
-                                }
-                            }
-                        }
-                    }
+                    pushSurfaceAndWindowChange(safeW, safeH, "reuse")
                 }
             }
             return boundNow
@@ -280,6 +309,7 @@ class NativeX11Engine(
                     Os.setenv("XDG_RUNTIME_DIR", x11TmpDir.absolutePath, true)
                     Os.setenv("DISPLAY", ":0", true)
                     Os.setenv("XKB_CONFIG_ROOT", resolvedXkb, true)
+                    Os.setenv("TERMUX_X11_DEBUG", "1", true)
                 }
 
                 val entry = CmdEntryPoint(object : CmdEntryPoint.Listener {
@@ -367,17 +397,15 @@ class NativeX11Engine(
             log("INFO", "Native X11 socket X0 bound cleanly at ${x11SocketFile.absolutePath}")
             handler.post {
                 tryConnectClient()
-                activeSurface?.let { s ->
-                    if (s.isValid) {
-                        runCatching { globalCmdEntryPoint?.windowChanged(s) }
-                        globalLorieView?.let { lv ->
-                            if (lv.nativePtr != 0L) {
-                                lv.updateViewport(0, 0, safeW, safeH, safeW, safeH, 0)
-                                lv.notifyWindowChange(safeW, safeH, 60, "AeroDesk")
-                            }
-                        }
+                pushSurfaceAndWindowChange(safeW, safeH, "post-bind")
+                // Re-send once after 350ms so Xorg InitOutput cannot miss initial EVENT_SCREEN_SIZE
+                handler.postDelayed({
+                    tryConnectClient()
+                    val cur = _status.value
+                    if (cur.surfaceWidth > 0 && cur.surfaceHeight > 0) {
+                        pushSurfaceAndWindowChange(cur.surfaceWidth, cur.surfaceHeight, "post-bind-ack")
                     }
-                }
+                }, 350L)
             }
         } else {
             val msg = "Native X11 socket X0 did not appear at ${x11SocketFile.absolutePath}"
@@ -426,6 +454,10 @@ class NativeX11Engine(
                 lv.attachConnectionFd(pfd.detachFd())
                 _status.update { it.copy(clientConnected = lv.isConnected) }
                 log("INFO", "Connected LorieView client fd to native X11 server.")
+                val cur = _status.value
+                if (cur.surfaceWidth > 0 && cur.surfaceHeight > 0) {
+                    pushSurfaceAndWindowChange(cur.surfaceWidth, cur.surfaceHeight, "post-connect")
+                }
             }
         }.onFailure { err ->
             log("ERROR", "Failed to attach X11 client fd: ${err.message}")
@@ -467,14 +499,8 @@ class NativeX11Engine(
                 return@post
             }
             if (surface.isValid) {
-                runCatching { globalCmdEntryPoint?.windowChanged(surface) }
-                globalLorieView?.let { lv ->
-                    if (lv.nativePtr != 0L) {
-                        lv.updateViewport(0, 0, safeW, safeH, safeW, safeH, 0)
-                        lv.notifyWindowChange(safeW, safeH, 60, "AeroDesk")
-                    }
-                }
                 tryConnectClient()
+                pushSurfaceAndWindowChange(safeW, safeH, "attachSurface")
             }
         }
     }
@@ -482,12 +508,10 @@ class NativeX11Engine(
     fun updateSurfaceSize(width: Int, height: Int) {
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
-        _status.update { it.copy(surfaceWidth = safeW, surfaceHeight = safeH) }
-        globalLorieView?.let { lv ->
-            if (lv.nativePtr != 0L) {
-                lv.updateViewport(0, 0, safeW, safeH, safeW, safeH, 0)
-                lv.notifyWindowChange(safeW, safeH, 60, "AeroDesk")
-            }
+        val h = ensureLooperHandler()
+        h.post {
+            tryConnectClient()
+            pushSurfaceAndWindowChange(safeW, safeH, "sizeChanged")
         }
     }
 

@@ -252,16 +252,24 @@ fun AeroDeskShell(
                         if (x11OverlayActive) {
                             val mappedSnapshot = state.x11Windows
                             val forceFull = state.x11ForceShowSurface
-                            val x11ClipShape = remember(mappedSnapshot, forceFull) {
+                            val x11St = state.x11Status
+                            val suppressed = !state.win32Focused && !forceFull
+                            val scaleX = if (x11St.surfaceWidth > 0 && x11St.xorgWidth > 0) {
+                                x11St.surfaceWidth.toFloat() / x11St.xorgWidth.toFloat()
+                            } else 1f
+                            val scaleY = if (x11St.surfaceHeight > 0 && x11St.xorgHeight > 0) {
+                                x11St.surfaceHeight.toFloat() / x11St.xorgHeight.toFloat()
+                            } else 1f
+                            val x11ClipShape = remember(mappedSnapshot, forceFull, suppressed, scaleX, scaleY) {
                                 GenericShape { size, _ ->
                                     if (forceFull) {
                                         addRect(Rect(0f, 0f, size.width, size.height))
-                                    } else if (mappedSnapshot.isNotEmpty()) {
+                                    } else if (!suppressed && mappedSnapshot.isNotEmpty()) {
                                         for (w in mappedSnapshot) {
-                                            val l = w.x.toFloat().coerceIn(0f, size.width)
-                                            val t = w.y.toFloat().coerceIn(0f, size.height)
-                                            val r = (w.x + w.width).toFloat().coerceIn(0f, size.width)
-                                            val b = (w.y + w.height).toFloat().coerceIn(0f, size.height)
+                                            val l = (w.x * scaleX).coerceIn(0f, size.width)
+                                            val t = (w.y * scaleY).coerceIn(0f, size.height)
+                                            val r = ((w.x + w.width) * scaleX).coerceIn(0f, size.width)
+                                            val b = ((w.y + w.height) * scaleY).coerceIn(0f, size.height)
                                             if (r > l && b > t) {
                                                 addRect(Rect(l, t, r, b))
                                             }
@@ -273,12 +281,14 @@ fun AeroDeskShell(
                                 factory = { ctx ->
                                     NativeX11SurfaceView(ctx, controller.nativeX11Engine).also { view ->
                                         x11SurfaceViewRef = view
-                                        view.updateMappedWindows(state.x11Windows, forceFull)
+                                        view.onWindowTouched = { controller.focusX11Window(it.id) }
+                                        view.updateMappedWindows(state.x11Windows, forceFull, suppressed)
                                     }
                                 },
                                 update = { view ->
                                     x11SurfaceViewRef = view
-                                    view.updateMappedWindows(state.x11Windows, forceFull)
+                                    view.onWindowTouched = { controller.focusX11Window(it.id) }
+                                    view.updateMappedWindows(state.x11Windows, forceFull, suppressed)
                                 },
                                 onRelease = {
                                     x11SurfaceViewRef = null
@@ -286,7 +296,7 @@ fun AeroDeskShell(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
-                                        val shouldShow = forceFull || mappedSnapshot.isNotEmpty()
+                                        val shouldShow = forceFull || (!suppressed && mappedSnapshot.isNotEmpty())
                                         alpha = if (shouldShow) 1f else 0f
                                         clip = !forceFull
                                         shape = x11ClipShape
@@ -298,12 +308,12 @@ fun AeroDeskShell(
                             val density = LocalDensity.current
                             val palette = LocalAeroPalette.current
                             val stripHeightPx = with(density) { 28.dp.roundToPx() }
-                            state.x11Windows
+                            if (!suppressed) state.x11Windows
                                 .filter { !it.decorated }
                                 .forEach { xWin ->
-                                    val barW = with(density) { xWin.width.coerceAtLeast(120).toDp() }
-                                    val barY = (xWin.y - stripHeightPx).coerceAtLeast(0)
-                                    val barX = xWin.x.coerceAtLeast(0)
+                                    val barW = with(density) { (xWin.width * scaleX).toInt().coerceAtLeast(120).toDp() }
+                                    val barY = ((xWin.y * scaleY).toInt() - stripHeightPx).coerceAtLeast(0)
+                                    val barX = (xWin.x * scaleX).toInt().coerceAtLeast(0)
                                     Row(
                                         modifier = Modifier
                                             .offset { IntOffset(barX, barY) }

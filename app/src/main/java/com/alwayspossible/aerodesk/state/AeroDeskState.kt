@@ -256,6 +256,7 @@ data class AeroDeskUiState(
     val x11Windows: List<X11WindowInfo> = emptyList(),
     val focusedX11WindowId: String? = null,
     val x11ForceShowSurface: Boolean = false,
+    val win32Focused: Boolean = false,
     val activeWineLabel: String? = null,
     val wineStatusToast: String? = null,
     // Android Apps Launcher
@@ -1710,6 +1711,7 @@ class AeroDeskController(
             val nextOpen = if (focusSearch && !it.startMenuOpen) true else !it.startMenuOpen
             it.copy(
                 startMenuOpen = nextOpen,
+                win32Focused = if (nextOpen) false else it.win32Focused,
                 startSearchFocused = focusSearch && nextOpen,
                 startPowerMenuOpen = false,
                 quickSettingsOpen = false,
@@ -1736,6 +1738,7 @@ class AeroDeskController(
         _uiState.update {
             it.copy(
                 taskViewOpen = !it.taskViewOpen,
+                win32Focused = if (!it.taskViewOpen) false else it.win32Focused,
                 startMenuOpen = false,
                 quickSettingsOpen = false,
                 calendarFlyoutOpen = false,
@@ -1895,6 +1898,7 @@ class AeroDeskController(
             state.copy(
                 windows = updatedWindows,
                 recommendedItems = updatedRecommended,
+                win32Focused = false,
                 startMenuOpen = false,
                 startPowerMenuOpen = false,
                 quickSettingsOpen = false,
@@ -1939,6 +1943,7 @@ class AeroDeskController(
         val z = nextZIndex++
         _uiState.update { state ->
             state.copy(
+                win32Focused = false,
                 windows = state.windows.map {
                     if (it.id == id) it.copy(minimized = false, zIndex = z) else it
                 },
@@ -2644,6 +2649,7 @@ class AeroDeskController(
             val label = command?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "Wine X11"
             _uiState.update {
                 it.copy(
+                    win32Focused = true,
                     activeWineLabel = label,
                     wineStatusToast = if (command != null) "Starting ${command.substringAfterLast('/')}..." else "Starting Wine 10.0 on Native X11..."
                 )
@@ -2784,7 +2790,10 @@ class AeroDeskController(
     }
 
     fun toggleX11SurfaceVisible() {
-        _uiState.update { it.copy(x11ForceShowSurface = !it.x11ForceShowSurface) }
+        _uiState.update {
+            val next = !it.x11ForceShowSurface
+            it.copy(x11ForceShowSurface = next, win32Focused = if (next) true else it.win32Focused)
+        }
     }
 
     fun clearAllDiagnosticsLogs() {
@@ -2851,8 +2860,15 @@ class AeroDeskController(
                     lastWineLogCount = wineLines.size
                 }
 
+                val prevIds = _uiState.value.x11Windows.map { it.id }.toSet()
                 if (list.isNotEmpty()) {
                     everMappedWindow = true
+                    list.filter { it.id !in prevIds }.forEach { nw ->
+                        AeroDiagnostics.logInfo(
+                            LogCategory.X11_ENGINE,
+                            "Mapped Win32 window: id=${nw.id} title=\"${nw.title}\" rect=(${nw.x},${nw.y},${nw.width}x${nw.height}) decorated=${nw.decorated}"
+                        )
+                    }
                 }
 
                 val timeoutMs = if (wineBackend.wasLastLaunchFirstInit) 60_000L else 25_000L
@@ -2884,6 +2900,7 @@ class AeroDeskController(
                     it.copy(
                         x11Windows = list,
                         x11Status = nativeX11Engine.status.value,
+                        win32Focused = if (list.isNotEmpty() && list.any { nw -> nw.id !in prevIds }) true else it.win32Focused,
                         focusedX11WindowId = if (it.focusedX11WindowId != null && list.any { w -> w.id == it.focusedX11WindowId }) {
                             it.focusedX11WindowId
                         } else {
@@ -2897,7 +2914,7 @@ class AeroDeskController(
     }
 
     fun focusX11Window(winId: String) {
-        _uiState.update { it.copy(focusedX11WindowId = winId) }
+        _uiState.update { it.copy(focusedX11WindowId = winId, win32Focused = true, startMenuOpen = false, taskViewOpen = false) }
         val win = _uiState.value.x11Windows.firstOrNull { it.id == winId } ?: return
         nativeX11Engine.sendMouseEvent(win.x + 12f, win.y + 12f, NativeX11Engine.BUTTON_LEFT, true)
         nativeX11Engine.sendMouseEvent(win.x + 12f, win.y + 12f, NativeX11Engine.BUTTON_LEFT, false)
