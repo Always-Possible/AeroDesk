@@ -2644,6 +2644,9 @@ class AeroDeskController(
             appendBackendLog("Launching ${backend.displayName}...")
             val launchResult = backend.launch(profile, command) { line ->
                 appendBackendLog(line)
+                if (backendId == "wine-desktop" && line.contains("Initializing Wine 10.0 prefix", ignoreCase = true)) {
+                    _uiState.update { it.copy(wineStatusToast = "Initializing Wine 10.0 prefix (first boot ~30s)...") }
+                }
             }
             _uiState.update { state ->
                 val updatedCards = state.backendCards.map { card ->
@@ -2766,6 +2769,8 @@ class AeroDeskController(
             val watchStartedMs = System.currentTimeMillis()
             var warnedNoWindow = false
             var everMappedWindow = false
+            var lastWatchLogCount = 0
+            var lastWineLogCount = 0
             while (true) {
                 val wineBackend = backends.filterIsInstance<WineBackend>().firstOrNull()
                 if (wineBackend == null || !wineBackend.isRunning()) {
@@ -2795,21 +2800,43 @@ class AeroDeskController(
                     }
                 }
 
+                // Stream new watcher & wine log lines into Diagnostics & Logs live
+                val watchLines = wineBackend.readWatchLogs()
+                if (watchLines.size > lastWatchLogCount) {
+                    watchLines.drop(lastWatchLogCount).forEach { wl ->
+                        val lvl = if (wl.contains("error", true)) LogLevel.ERROR else LogLevel.INFO
+                        AeroDiagnostics.log(LogCategory.X11_ENGINE, lvl, wl)
+                    }
+                    lastWatchLogCount = watchLines.size
+                }
+                val wineLines = wineBackend.readRecentLogs()
+                if (wineLines.size > lastWineLogCount) {
+                    wineLines.drop(lastWineLogCount).forEach { line ->
+                        val lvl = if (line.contains("error", true) || line.contains("err:", true) || line.contains("failed", true)) {
+                            LogLevel.ERROR
+                        } else LogLevel.INFO
+                        AeroDiagnostics.log(LogCategory.WINE_BOX64, lvl, line)
+                    }
+                    lastWineLogCount = wineLines.size
+                }
+
                 if (list.isNotEmpty()) {
                     everMappedWindow = true
                 }
 
-                if (!everMappedWindow && !warnedNoWindow && System.currentTimeMillis() - watchStartedMs >= 15_000L) {
+                val timeoutMs = if (wineBackend.wasLastLaunchFirstInit) 60_000L else 25_000L
+                if (!everMappedWindow && !warnedNoWindow && System.currentTimeMillis() - watchStartedMs >= timeoutMs) {
                     warnedNoWindow = true
-                    val tailErr = wineBackend.readRecentLogs()
+                    val tailErr = wineLines
                         .lastOrNull {
                             it.contains("error", true) || it.contains("not owned", true) ||
                                 it.contains("failed", true) || it.contains("err:", true)
-                        } ?: wineBackend.readRecentLogs().lastOrNull()
+                        } ?: wineLines.lastOrNull()
+                    val timeoutSec = timeoutMs / 1000L
                     val msg = if (!tailErr.isNullOrBlank()) {
-                        "No Win32 window after 15s: ${tailErr.take(90)} (check Diagnostics & Logs)"
+                        "No Win32 window after ${timeoutSec}s: ${tailErr.take(90)} (check Diagnostics & Logs)"
                     } else {
-                        "No Win32 window mapped after 15s — check Settings -> Diagnostics & Logs"
+                        "No Win32 window mapped after ${timeoutSec}s — check Settings -> Diagnostics & Logs"
                     }
                     AeroDiagnostics.logWarn(LogCategory.WINE_BOX64, msg)
                     _uiState.update { it.copy(wineStatusToast = msg) }

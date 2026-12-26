@@ -348,6 +348,22 @@ object AeroDiagnostics {
                 errs.forEach { appendLine("  ${it.formatLine()}") }
             }
             appendLine()
+            appendLine("[WINE / BOX64 (LAST 60)]")
+            val wineLines = snap.entries.filter { it.category == LogCategory.WINE_BOX64 }.takeLast(60)
+            if (wineLines.isEmpty()) {
+                appendLine("  (none)")
+            } else {
+                wineLines.forEach { appendLine("  ${it.formatLine()}") }
+            }
+            appendLine()
+            appendLine("[X11 ENGINE (LAST 60)]")
+            val x11Lines = snap.entries.filter { it.category == LogCategory.X11_ENGINE }.takeLast(60)
+            if (x11Lines.isEmpty()) {
+                appendLine("  (none)")
+            } else {
+                x11Lines.forEach { appendLine("  ${it.formatLine()}") }
+            }
+            appendLine()
             appendLine("[ALL LOGS (LAST 80)]")
             snap.entries.takeLast(80).forEach { appendLine("  ${it.formatLine()}") }
         }

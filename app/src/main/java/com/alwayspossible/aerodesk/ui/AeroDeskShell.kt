@@ -242,10 +242,13 @@ fun AeroDeskShell(
                                 }
                             }
 
-                        // Option A: Transparent Rootless Native X11 Overlay (strictly above wallpaper/desktop, below Taskbar/Start Menu)
-                        // Hard multi-rect clip ensures zero black rectangle ever covers wallpaper when 0 windows are mapped
-                        // or between two floating Win32 popups.
-                        val x11OverlayActive = state.x11Status.serverRunning || state.x11Windows.isNotEmpty()
+                        // Pre-attach LorieView at full workspace pixel dimensions whenever libXlorie is loaded or Wine is active
+                        // so surfaceChanged initializes the real framebuffer before winex11.drv starts.
+                        // Hard multi-rect clip keeps it 100% invisible and non-obstructing while 0 windows are mapped.
+                        val x11OverlayActive = state.x11Status.libraryLoaded ||
+                            state.x11Status.serverRunning ||
+                            state.x11Windows.isNotEmpty() ||
+                            state.backendCards.any { it.backend.id == "wine-desktop" && it.running }
                         if (x11OverlayActive) {
                             val mappedSnapshot = state.x11Windows
                             val x11ClipShape = remember(mappedSnapshot) {

@@ -49,6 +49,9 @@ class WineBackend(
     private val running = AtomicBoolean(false)
     @Volatile
     private var activePackDir: File? = null
+    @Volatile
+    var wasLastLaunchFirstInit: Boolean = false
+        private set
 
     override fun supports(profile: DeviceProfile): Boolean {
         return profile.totalRamMb >= MIN_WINE_RAM_MB
@@ -204,8 +207,9 @@ class WineBackend(
             appendLine("R='${shQuote(rootPath)}'")
             appendLine("W='${shQuote(workspaceDir.canonicalPath)}'")
             appendLine("X='${shQuote(hostX11Dir)}'")
-            appendLine("mkdir -p \"\$R/proc\" \"\$R/sys\" \"\$R/dev\" \"\$R/dev/pts\" \"\$R/dev/shm\" \"\$R/tmp\" \"\$R/tmp/.X11-unix\" \"\$R/tmp/runtime-root\" \"\$R/workspace\" \"\$R/mnt/phone\" \"\$R/etc\" \"\$R/root/.wine/dosdevices\"")
-            appendLine("chown -R 0:0 \"\$R/root\" \"\$R/root/.wine\" \"\$R/tmp/runtime-root\" 2>/dev/null || true")
+            // IMPORTANT: Do NOT pre-create /root/.wine, dosdevices, or drive_c before Wine initializes the prefix!
+            appendLine("mkdir -p \"\$R/proc\" \"\$R/sys\" \"\$R/dev\" \"\$R/dev/pts\" \"\$R/dev/shm\" \"\$R/tmp\" \"\$R/tmp/.X11-unix\" \"\$R/tmp/runtime-root\" \"\$R/workspace\" \"\$R/mnt/phone\" \"\$R/etc\" \"\$R/root\"")
+            appendLine("chown -R 0:0 \"\$R/root\" \"\$R/tmp/runtime-root\" 2>/dev/null || true")
             appendLine("chmod 1777 \"\$R/tmp\" \"\$R/tmp/.X11-unix\" 2>/dev/null || true")
             appendLine("chmod 0700 \"\$R/tmp/runtime-root\" 2>/dev/null || true")
             appendLine("if [ ! -s \"\$R/etc/resolv.conf\" ]; then printf 'nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n' > \"\$R/etc/resolv.conf\"; fi")
@@ -222,10 +226,6 @@ class WineBackend(
             if (hasPhoneDir) {
                 appendLine("if [ -d /storage/emulated/0 ]; then mountpoint -q \"\$R/mnt/phone\" || mount --bind /storage/emulated/0 \"\$R/mnt/phone\" 2>/dev/null || true; fi")
             }
-            // Ensure Wine dosdevices symlinks exist and are owned cleanly by root (0:0)
-            appendLine("ln -sfn /mnt/phone \"\$R/root/.wine/dosdevices/d:\" 2>/dev/null || true")
-            appendLine("ln -sfn /workspace \"\$R/root/.wine/dosdevices/z:\" 2>/dev/null || true")
-            appendLine("chown -h 0:0 \"\$R/root/.wine/dosdevices/d:\" \"\$R/root/.wine/dosdevices/z:\" 2>/dev/null || true")
         }
 
         val mountRes = provider.exec(mountScript, timeoutMs = 15_000L)
@@ -237,14 +237,105 @@ class WineBackend(
         }
         onOutput("[wine-x11] Verified /tmp/.X11-unix/X0 socket and /workspace bind mount.")
 
-        // Execute the pack's own /opt/aerodesk/start-wine.sh directly inside sanitized env -i chroot
-        val argPart = if (targetExe != null) " '${shQuote(targetExe)}'" else ""
-        onOutput("[wine-x11] Executing /opt/aerodesk/start-wine.sh${if (targetExe != null) " $targetExe" else " (winecfg)"}...")
+        // 1. Verify real chroot X11 connectivity over DISPLAY=:0
+        val xdpyRes = provider.exec(
+            "chroot '${shQuote(rootPath)}' /usr/bin/env -i DISPLAY=:0 PATH=/usr/local/bin:/usr/bin:/bin xdpyinfo 2>&1 | grep -m2 -E 'dimensions:|number of screens:' || echo 'XDPYINFO_FAIL'",
+            timeoutMs = 8_000L
+        )
+        val xdpyOut = xdpyRes.stdout.trim()
+        if (xdpyOut.contains("XDPYINFO_FAIL") || xdpyOut.isEmpty()) {
+            val diag = provider.exec(
+                "chroot '${shQuote(rootPath)}' /usr/bin/env -i DISPLAY=:0 PATH=/usr/local/bin:/usr/bin:/bin xdpyinfo 2>&1 | head -n5",
+                timeoutMs = 6_000L
+            )
+            onOutput("[x11] WARNING: xdpyinfo check failed: ${diag.stdout.trim().ifBlank { diag.stderr.trim() }}")
+        } else {
+            onOutput("[x11] Verified DISPLAY=:0 connectivity: ${xdpyOut.replace('\n', ' ')}")
+        }
+
+        // 2. Refresh hardened rootless x11-window-watch.py cleanly (no pack re-download needed)
+        runCatching {
+            val watcherFile = File(packDir, "opt/aerodesk/x11-window-watch.py")
+            watcherFile.parentFile?.mkdirs()
+            watcherFile.writeText(ROOTLESS_WINDOW_WATCHER_PY)
+        }
+        provider.exec("chmod 0755 '${shQuote(rootPath)}/opt/aerodesk/x11-window-watch.py' 2>/dev/null || true", timeoutMs = 4_000L)
+
+        // 3. Strict Wine 10.0 prefix bootstrap order: never touch dosdevices/ or drive_c/ before wineboot --init!
+        val checkPrefixScript = "R='${shQuote(rootPath)}'; if [ -f \"\$R/root/.wine/system.reg\" ] && [ -d \"\$R/root/.wine/drive_c/windows\" ] && [ -e \"\$R/root/.wine/dosdevices/c:\" ]; then echo OK; else echo INIT; fi"
+        val prefixCheck = provider.exec(checkPrefixScript, timeoutMs = 5_000L)
+        val needsInit = !prefixCheck.stdout.contains("OK")
+        wasLastLaunchFirstInit = needsInit
+
+        if (needsInit) {
+            onOutput("[wine-x11] Initializing Wine 10.0 prefix (first boot ~30s)...")
+            val initScript = buildString {
+                appendLine("set -e")
+                appendLine("R='${shQuote(rootPath)}'")
+                appendLine("rm -rf \"\$R/root/.wine\"")
+                appendLine("chown -R 0:0 \"\$R/root\" \"\$R/tmp/runtime-root\" 2>/dev/null || true")
+                appendLine("rm -f \"\$R$WINE_LOG_FILE\"")
+                appendLine("echo '[wine-x11] Running wineboot --init (first boot)...' > \"\$R$WINE_LOG_FILE\"")
+                appendLine(
+                    "chroot \"\$R\" /usr/bin/env -i " +
+                        "HOME=/root " +
+                        "WINEPREFIX=/root/.wine " +
+                        "XDG_RUNTIME_DIR=/tmp/runtime-root " +
+                        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin " +
+                        "DISPLAY=:0 " +
+                        "WINEARCH=win64 " +
+                        "WINEDLLOVERRIDES=mscoree,mshtml= " +
+                        "WINEESYNC=0 " +
+                        "WINEFSYNC=0 " +
+                        "BOX64_DYNAREC=1 " +
+                        "BOX64_LOG=1 " +
+                        "WINEDEBUG=err+all,fixme-all " +
+                        "sh -c '/usr/local/bin/wine wineboot --init >> $WINE_LOG_FILE 2>&1 && /usr/local/bin/wineserver -w >> $WINE_LOG_FILE 2>&1'"
+                )
+                appendLine("test -d \"\$R/root/.wine/drive_c/windows\"")
+                appendLine("test -e \"\$R/root/.wine/dosdevices/c:\"")
+            }
+            val initRes = provider.exec(initScript, timeoutMs = 95_000L)
+            streamTailLogs(packDir, onOutput)
+            if (initRes.exitCode != 0) {
+                val err = (initRes.stderr.ifBlank { initRes.stdout }).ifBlank { "wineboot --init failed (exit ${initRes.exitCode})" }
+                onOutput("[wine-x11] ERROR: Prefix init failed: $err")
+                return@withContext BackendLaunchResult(launched = false, message = "Wine prefix init failed: $err")
+            }
+            onOutput("[wine-x11] Wine 10.0 prefix initialized cleanly (drive_c/windows & dosdevices/c: verified).")
+        }
+
+        // 4. ONLY AFTER drive_c/windows & system.reg exist: link D:/Z: and stage DXVK safely
+        val postPrefixScript = buildString {
+            appendLine("set -e")
+            appendLine("R='${shQuote(rootPath)}'")
+            appendLine("if [ -d \"\$R/root/.wine/drive_c/windows\" ] && [ -d \"\$R/root/.wine/dosdevices\" ]; then")
+            appendLine("  ln -sfn /mnt/phone \"\$R/root/.wine/dosdevices/d:\" 2>/dev/null || true")
+            appendLine("  ln -sfn /workspace \"\$R/root/.wine/dosdevices/z:\" 2>/dev/null || true")
+            appendLine("  chown -h 0:0 \"\$R/root/.wine/dosdevices/d:\" \"\$R/root/.wine/dosdevices/z:\" 2>/dev/null || true")
+            appendLine("fi")
+            appendLine("MARKER=\"\$R/root/.wine/.aerodesk_dxvk_staged\"")
+            appendLine("if [ ! -f \"\$MARKER\" ] && [ -d \"\$R/opt/aerodesk/dxvk\" ] && [ -d \"\$R/root/.wine/drive_c/windows/system32\" ]; then")
+            appendLine("  cp -f \"\$R/opt/aerodesk/dxvk/x64/\"*.dll \"\$R/root/.wine/drive_c/windows/system32/\" 2>/dev/null || true")
+            appendLine("  if [ -d \"\$R/root/.wine/drive_c/windows/syswow64\" ]; then cp -f \"\$R/opt/aerodesk/dxvk/x32/\"*.dll \"\$R/root/.wine/drive_c/windows/syswow64/\" 2>/dev/null || true; fi")
+            appendLine("  date -u +\"%Y-%m-%dT%H:%M:%SZ\" > \"\$MARKER\"")
+            appendLine("  chown 0:0 \"\$MARKER\" 2>/dev/null || true")
+            appendLine("fi")
+        }
+        provider.exec(postPrefixScript, timeoutMs = 15_000L)
+
+        // 5. Start hardened rootless X11 window watcher + Wine target directly (bypassing old pack mkdir bugs)
+        val targetCmd = if (targetExe != null) "/usr/local/bin/wine '${shQuote(targetExe)}'" else "/usr/local/bin/wine winecfg"
+        onOutput("[wine-x11] Launching ${targetExe ?: "winecfg"} on native X11 (:0)...")
         val runScript = buildString {
             appendLine("set -e")
             appendLine("R='${shQuote(rootPath)}'")
-            appendLine("chmod 0755 \"\$R/opt/aerodesk/start-wine.sh\" 2>/dev/null || true")
-            appendLine("rm -f \"\$R$WINE_LOG_FILE\" \"\$R$PID_FILE\"")
+            appendLine("rm -f \"\$R$PID_FILE\" \"\$R$WATCH_LOG_FILE\"")
+            if (!needsInit) {
+                appendLine("rm -f \"\$R$WINE_LOG_FILE\"")
+            }
+            appendLine("touch \"\$R$WINE_LOG_FILE\" \"\$R$WATCH_LOG_FILE\"")
+            appendLine("chmod 0644 \"\$R$WINE_LOG_FILE\" \"\$R$WATCH_LOG_FILE\" 2>/dev/null || true")
             appendLine(
                 "chroot \"\$R\" /usr/bin/env -i " +
                     "HOME=/root " +
@@ -254,6 +345,7 @@ class WineBackend(
                     "TERM=xterm-256color " +
                     "DISPLAY=:0 " +
                     "WINEARCH=win64 " +
+                    "WINEDLLOVERRIDES=mscoree,mshtml= " +
                     "WINEESYNC=0 " +
                     "WINEFSYNC=0 " +
                     "BOX64_DYNAREC=1 " +
@@ -261,7 +353,7 @@ class WineBackend(
                     "WINEDEBUG=err+all,fixme-all " +
                     "VK_ICD_FILENAMES=$TURNIP_ICD_PATH " +
                     "AERODESK_RAM_CAP_MB=${profile.ramCapMb} " +
-                    "sh -c 'nohup /opt/aerodesk/start-wine.sh$argPart >> $WINE_LOG_FILE 2>&1 < /dev/null & echo \$! > $PID_FILE'"
+                    "sh -c 'if ! pgrep -f /opt/aerodesk/x11-window-watch.py >/dev/null 2>&1; then nohup python3 /opt/aerodesk/x11-window-watch.py >> $WATCH_LOG_FILE 2>&1 < /dev/null & fi; nohup $targetCmd >> $WINE_LOG_FILE 2>&1 < /dev/null & echo \$! > $PID_FILE'"
             )
         }
 
@@ -430,7 +522,14 @@ class WineBackend(
         val packDir = activePackDir ?: packManager.getInstalledPackDir(context, PACK_ID) ?: return emptyList()
         val f = File(packDir, WINE_LOG_FILE.trimStart('/'))
         if (!f.exists() || f.length() <= 0L) return emptyList()
-        return runCatching { f.readLines().takeLast(30) }.getOrDefault(emptyList())
+        return runCatching { f.readLines().takeLast(60) }.getOrDefault(emptyList())
+    }
+
+    fun readWatchLogs(): List<String> {
+        val packDir = activePackDir ?: packManager.getInstalledPackDir(context, PACK_ID) ?: return emptyList()
+        val f = File(packDir, WATCH_LOG_FILE.trimStart('/'))
+        if (!f.exists() || f.length() <= 0L) return emptyList()
+        return runCatching { f.readLines().takeLast(40) }.getOrDefault(emptyList())
     }
 
     private fun streamTailLogs(packDir: File, onOutput: (String) -> Unit) {
@@ -449,6 +548,151 @@ class WineBackend(
         const val TURNIP_ICD_PATH = "/opt/aerodesk/packs/turnip/freedreno_icd.aarch64.json"
         private const val PID_FILE = "/tmp/aerodesk-wine.pid"
         private const val WINE_LOG_FILE = "/tmp/aerodesk-wine.log"
+        private const val WATCH_LOG_FILE = "/tmp/aerodesk-x11-watch.log"
         private const val MIN_WINE_RAM_MB = 6500L
+
+        private val ROOTLESS_WINDOW_WATCHER_PY = """
+            #!/usr/bin/env python3
+            # SPDX-License-Identifier: GPL-3.0-or-later
+            # AeroDesk rootless X11 window metadata watcher (DISPLAY=:0)
+            import json
+            import os
+            import re
+            import subprocess
+            import sys
+            import time
+
+            DISPLAY = os.environ.get("DISPLAY", ":0")
+            OUT_FILE = "/tmp/aerodesk-x11-windows.json"
+            TMP_FILE = "/tmp/aerodesk-x11-windows.json.tmp"
+            LOG_FILE = "/tmp/aerodesk-x11-watch.log"
+
+            def log_msg(msg):
+                line = f"[x11-watch] {time.strftime('%H:%M:%S')} {msg}\n"
+                try:
+                    with open(LOG_FILE, "a", encoding="utf-8") as lf:
+                        lf.write(line)
+                        lf.flush()
+                    os.chmod(LOG_FILE, 0o644)
+                except Exception:
+                    pass
+
+            def run_cmd(args):
+                try:
+                    r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=2)
+                    return r.stdout
+                except Exception as e:
+                    return ""
+
+            def parse_props(win_id):
+                out = run_cmd(["xprop", "-display", DISPLAY, "-id", win_id, "_NET_WM_NAME", "WM_NAME", "WM_CLASS", "_MOTIF_WM_HINTS", "_NET_WM_WINDOW_TYPE"])
+                net_name = ""
+                wm_name = ""
+                wm_class = ""
+                decorated = True
+                wtype = "NORMAL"
+                for line in out.splitlines():
+                    if line.startswith("_NET_WM_NAME"):
+                        m = re.search(r'=\s*"(.*)"', line)
+                        if m:
+                            net_name = m.group(1)
+                    elif line.startswith("WM_NAME"):
+                        m = re.search(r'=\s*"(.*)"', line)
+                        if m:
+                            wm_name = m.group(1)
+                    elif line.startswith("WM_CLASS"):
+                        parts = re.findall(r'"([^"]+)"', line)
+                        if parts:
+                            wm_class = parts[-1]
+                    elif line.startswith("_NET_WM_WINDOW_TYPE"):
+                        if "DIALOG" in line:
+                            wtype = "DIALOG"
+                    elif line.startswith("_MOTIF_WM_HINTS"):
+                        nums = [int(n, 16) if n.startswith("0x") else int(n) for n in re.findall(r'(?:0x[0-9a-fA-F]+|\d+)', line.split("=", 1)[-1])]
+                        # flags & 0x2 means decorations field (index 2) is specified
+                        if len(nums) >= 3 and (nums[0] & 0x2) and nums[2] == 0:
+                            decorated = False
+                title = net_name or wm_name or wm_class or "Windows App"
+                return title, decorated, wtype
+
+            def parse_wininfo(win_id):
+                out = run_cmd(["xwininfo", "-display", DISPLAY, "-id", win_id])
+                if "Map State: IsViewable" not in out:
+                    return None
+                ax = re.search(r'Absolute upper-left X:\s*(-?\d+)', out)
+                ay = re.search(r'Absolute upper-left Y:\s*(-?\d+)', out)
+                ww = re.search(r'Width:\s*(\d+)', out)
+                hh = re.search(r'Height:\s*(\d+)', out)
+                if not (ax and ay and ww and hh):
+                    return None
+                w = int(ww.group(1))
+                h = int(hh.group(1))
+                if w < 32 or h < 32:
+                    return None
+                return int(ax.group(1)), int(ay.group(1)), w, h
+
+            def list_root_children():
+                out = run_cmd(["xwininfo", "-display", DISPLAY, "-root", "-tree"])
+                ids = []
+                in_children = False
+                base_indent = None
+                for line in out.splitlines():
+                    if "children:" in line and "child" in line:
+                        in_children = True
+                        base_indent = None
+                        continue
+                    if not in_children:
+                        continue
+                    m = re.match(r'^(\s+)(0x[0-9a-fA-F]+)\s', line)
+                    if not m:
+                        continue
+                    indent = len(m.group(1))
+                    if base_indent is None:
+                        base_indent = indent
+                    if indent == base_indent:
+                        ids.append(m.group(2))
+                return ids
+
+            def main():
+                log_msg(f"watcher started on DISPLAY={DISPLAY}")
+                seen = set()
+                while True:
+                    try:
+                        windows = []
+                        current_ids = set()
+                        for wid in list_root_children():
+                            geom = parse_wininfo(wid)
+                            if geom is None:
+                                continue
+                            x, y, w, h = geom
+                            title, decorated, wtype = parse_props(wid)
+                            current_ids.add(wid)
+                            if wid not in seen:
+                                log_msg(f"mapped {wid} \"{title}\" {w}x{h}+{x}+{y} decorated={decorated}")
+                            windows.append({
+                                "id": wid,
+                                "title": title,
+                                "x": x,
+                                "y": y,
+                                "width": w,
+                                "height": h,
+                                "decorated": decorated,
+                                "windowType": wtype,
+                            })
+                        for gone in (seen - current_ids):
+                            log_msg(f"unmapped {gone}")
+                        seen = current_ids
+                        payload = json.dumps({"windows": windows, "updatedAt": time.time()})
+                        with open(TMP_FILE, "w", encoding="utf-8") as f:
+                            f.write(payload)
+                        os.chmod(TMP_FILE, 0o644)
+                        os.replace(TMP_FILE, OUT_FILE)
+                    except Exception as exc:
+                        log_msg(f"error: {exc}")
+                    time.sleep(0.25)
+
+            if __name__ == "__main__":
+                main()
+        """.trimIndent() + "\n"
     }
 }
