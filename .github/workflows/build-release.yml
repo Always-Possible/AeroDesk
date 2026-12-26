@@ -78,7 +78,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: x11-engine/src/main/jniLibs/arm64-v8a/libXlorie.so
-          key: xlorie-arm64-v8a-608e1825e1a76fe55f82ae3cedd53266a1a03d44-v1
+          key: xlorie-arm64-v8a-608e1825e1a76fe55f82ae3cedd53266a1a03d44-v2
 
       - name: Build native ARM64 libXlorie.so (on cache miss)
         if: steps.xlorie_cache.outputs.cache-hit != 'true'
@@ -94,6 +94,47 @@ jobs:
           git clone --filter=blob:none --no-checkout https://github.com/termux/termux-x11.git "${X11_SRC}"
           git -C "${X11_SRC}" checkout 608e1825e1a76fe55f82ae3cedd53266a1a03d44
           git -C "${X11_SRC}" submodule update --init --recursive --jobs 8 --depth 1
+          # Patch lorieStartServer to enforce strict process-lifetime singleton (prevents dix_main re-entry SIGSEGV at 0x70)
+          python3 - "${X11_SRC}/lorie/src/main/cpp/lorie/cmdentrypoint.cpp" <<'PY'
+          import sys
+          p = sys.argv[1]
+          txt = open(p, "r", encoding="utf-8").read()
+          old_sig = "bool lorieStartServer(int serverArgc, char** serverArgv, JavaVM* javaVm, const lorieServerHost* serverHost) {\n    pthread_t t;"
+          new_sig = (
+              "static pthread_mutex_t g_lorie_lock = PTHREAD_MUTEX_INITIALIZER;\n"
+              "static int g_lorie_started = 0;\n\n"
+              "bool lorieStartServer(int serverArgc, char** serverArgv, JavaVM* javaVm, const lorieServerHost* serverHost) {\n"
+              "    pthread_t t;\n"
+              "    pthread_mutex_lock(&g_lorie_lock);\n"
+              "    if (g_lorie_started != 0) {\n"
+              "        log(INFO, \"[native] Xlorie already active on :0; reusing singleton instance\");\n"
+              "        pthread_mutex_unlock(&g_lorie_lock);\n"
+              "        return true;\n"
+              "    }\n"
+              "    g_lorie_started = 1;\n"
+              "    pthread_mutex_unlock(&g_lorie_lock);"
+          )
+          assert old_sig in txt, "lorieStartServer signature not found in cmdentrypoint.cpp"
+          txt = txt.replace(old_sig, new_sig, 1)
+          # If pre-flight checks fail before pthread_create, reset g_lorie_started so a valid retry works
+          old_xkb_fail = (
+              "    if (!getenv(\"XKB_CONFIG_ROOT\")) {\n"
+              "        char* error = (char*) \"$XKB_CONFIG_ROOT is not set. Normally it is pointing to /usr/share/X11/xkb of a container.\";\n"
+              "        log(ERROR, \"%s\", error);\n"
+              "        dprintf(2, \"%s\\n\", error);\n"
+              "        return false;\n"
+              "    }"
+          )
+          new_xkb_fail = old_xkb_fail.replace(
+              "return false;",
+              "pthread_mutex_lock(&g_lorie_lock); g_lorie_started = 0; pthread_mutex_unlock(&g_lorie_lock); return false;",
+              1,
+          )
+          assert old_xkb_fail in txt, "XKB_CONFIG_ROOT fail block not found"
+          txt = txt.replace(old_xkb_fail, new_xkb_fail, 1)
+          open(p, "w", encoding="utf-8").write(txt)
+          print("Patched lorieStartServer with process-lifetime singleton guard.")
+          PY
           # Build strictly arm64-v8a to keep CI fast and lean
           python3 - "${X11_SRC}/lorie/build.gradle" <<'PY'
           import sys

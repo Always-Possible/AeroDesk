@@ -460,9 +460,17 @@ class WineBackend(
             appendLine("  rt=\$(readlink \"\$p/root\" 2>/dev/null || true)")
             appendLine("  if [ \"\$rt\" = \"\$R\" ]; then kill -KILL \"\${p#/proc/}\" 2>/dev/null || true; fi")
             appendLine("done")
-            appendLine("rm -f \"\$R/tmp/aerodesk-x11-windows.json\" \"\$R$PID_FILE\"")
+            appendLine("rm -f \"\$R/tmp/aerodesk-x11-windows.json\" \"\$R/tmp/aerodesk-x11-windows.json.tmp\" \"\$R/tmp/.X11-unix/aerodesk-x11-windows.json\" \"\$R/tmp/.X11-unix/aerodesk-x11-windows.json.tmp\" \"\$R$PID_FILE\"")
         }
         provider.exec(killScript, timeoutMs = 10_000L)
+        // Also clear host-side stale window metadata mirror without ever touching live X0 socket
+        runCatching {
+            val ep = displayTransport.endpoint() as? WineDisplayEndpoint.NativeX11Socket
+            if (ep != null) {
+                File(ep.socketDir, "aerodesk-x11-windows.json").takeIf { it.exists() }?.delete()
+                File(File(ep.socketDir, ".X11-unix"), "aerodesk-x11-windows.json").takeIf { it.exists() }?.delete()
+            }
+        }
         safeUnmountAll(provider, packDir, onOutput)
     }
 

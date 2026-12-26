@@ -540,11 +540,10 @@ class AeroDeskController(
                 if (wineBackend != null && wineBackend.isRunning()) {
                     runCatching { wineBackend.stop() }
                 }
-                nativeX11Engine.stopServer()
             }
-        } else {
-            nativeX11Engine.stopServer()
         }
+        // Keep Xlorie singleton alive for OS process lifetime (only detach surface safely)
+        nativeX11Engine.detachSurface()
         stopAllEmbeddedSessions()
         browserController.destroyAllTabs()
         hostBridgeDaemon.stop()
@@ -1526,11 +1525,13 @@ class AeroDeskController(
                     appendBackendLog("Stopping Wine Desktop and unmounting mounts before deleting $packId...")
                     runCatching { wineBackend.stopAndUnmountRootfs(installedDir) { appendBackendLog(it) } }
                 }
-                nativeX11Engine.stopServer()
+                // Keep Xlorie singleton alive on :0; only clear mapped window state
                 _uiState.update {
                     it.copy(
                         x11Windows = emptyList(),
                         focusedX11WindowId = null,
+                        x11ForceShowSurface = false,
+                        activeWineLabel = null,
                         x11Status = nativeX11Engine.status.value
                     )
                 }
@@ -2718,7 +2719,16 @@ class AeroDeskController(
             backend.stop()
             if (backendId == "wine-desktop") {
                 x11WindowPollJob?.cancel()
-                nativeX11Engine.stopServer()
+                // Do NOT stop Xlorie singleton or unlink X0 — only clear Win32 UI state
+                _uiState.update {
+                    it.copy(
+                        x11Windows = emptyList(),
+                        focusedX11WindowId = null,
+                        x11ForceShowSurface = false,
+                        activeWineLabel = null,
+                        x11Status = nativeX11Engine.status.value
+                    )
+                }
             }
             _uiState.update { state ->
                 state.copy(
@@ -2750,8 +2760,15 @@ class AeroDeskController(
                     appendBackendLog("[wine-x11] Stopping Wine and unmounting old pack before updating to ${pack.version}...")
                     runCatching { wineBackend.stopAndUnmountRootfs(installedDir) { appendBackendLog(it) } }
                 }
-                nativeX11Engine.stopServer()
-                _uiState.update { it.copy(x11Windows = emptyList(), focusedX11WindowId = null) }
+                // Keep Xlorie singleton alive on :0; only clear mapped window state
+                _uiState.update {
+                    it.copy(
+                        x11Windows = emptyList(),
+                        focusedX11WindowId = null,
+                        x11ForceShowSurface = false,
+                        activeWineLabel = null
+                    )
+                }
             } else if (pack.id == LinuxDevBackend.PACK_ID) {
                 val linuxBackend = backends.filterIsInstance<LinuxDevBackend>().firstOrNull()
                 val installedDir = packManager.getInstalledPackDir(appContext, pack.id)
@@ -3001,11 +3018,12 @@ class AeroDeskController(
                         if (x11LibOk && x11.libraryLoaded) "Loaded (arm64-v8a)" else (x11.lastError ?: "Load failed")
                     )
                 )
+                val x11BoundNow = nativeX11Engine.isServerRunning
                 add(
                     HealthCheckItem(
                         "X11 Socket X0",
-                        if (x11.socketBound) HealthStatus.OK else HealthStatus.WARN,
-                        if (x11.socketBound) "Bound (${x11.socketPath})" else "Idle"
+                        if (x11BoundNow) HealthStatus.OK else HealthStatus.WARN,
+                        if (x11BoundNow) "Bound (${nativeX11Engine.x11SocketFile.canonicalPath})" else "Idle"
                     )
                 )
                 add(

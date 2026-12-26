@@ -62,19 +62,36 @@ class NativeX11Engine(
     private val _status = MutableStateFlow(NativeX11Status(socketPath = x11SocketFile.absolutePath))
     val status: StateFlow<NativeX11Status> = _status.asStateFlow()
 
-    private val started = AtomicBoolean(false)
+    val isServerRunning: Boolean
+        get() = globalServerStarted.get() && x11SocketFile.exists()
+
     @Volatile
     private var surfaceReadyFlag = false
     @Volatile
     private var surfaceReadyLatch = CountDownLatch(1)
-    private var looperThread: HandlerThread? = null
-    private var looperHandler: Handler? = null
-    private var logDrainThread: Thread? = null
-    private var cmdEntryPoint: CmdEntryPoint? = null
-    private var lorieView: LorieView? = null
     private var activeSurface: Surface? = null
     @Volatile
     private var preferredXkbRoot: String? = null
+
+    init {
+        // Truncate native log once per fresh app process creation before first Xlorie start
+        if (globalLogCleared.compareAndSet(false, true)) {
+            runCatching {
+                nativeLogFile.parentFile?.mkdirs()
+                nativeLogFile.writeText("")
+            }
+        }
+        if (globalServerStarted.get()) {
+            _status.update {
+                it.copy(
+                    libraryLoaded = nativeLibLoaded,
+                    serverRunning = x11SocketFile.exists(),
+                    socketBound = x11SocketFile.exists(),
+                    clientConnected = globalLorieView?.isConnected == true
+                )
+            }
+        }
+    }
 
     private fun log(level: String, msg: String) {
         onLog(level, msg)
@@ -92,19 +109,21 @@ class NativeX11Engine(
     }
 
     private fun ensureLooperHandler(): Handler {
-        val existing = looperHandler
-        val existingThread = looperThread
-        if (existing != null && existingThread != null && existingThread.isAlive) {
-            return existing
+        synchronized(globalStartLock) {
+            val existing = globalLooperHandler
+            val existingThread = globalLooperThread
+            if (existing != null && existingThread != null && existingThread.isAlive) {
+                return existing
+            }
+            val ht = HandlerThread("AeroDesk-X11-Looper").apply {
+                isDaemon = true
+                start()
+            }
+            val h = Handler(ht.looper)
+            globalLooperThread = ht
+            globalLooperHandler = h
+            return h
         }
-        val ht = HandlerThread("AeroDesk-X11-Looper").apply {
-            isDaemon = true
-            start()
-        }
-        val h = Handler(ht.looper)
-        looperThread = ht
-        looperHandler = h
-        return h
     }
 
     fun setXkbConfigRoot(path: String?) {
@@ -176,7 +195,7 @@ class NativeX11Engine(
             runCatching { Os.chmod(x11TmpDir.absolutePath, 0x1FF /* 0777 */) }
             runCatching { Os.chmod(x11UnixDir.absolutePath, 0x1FF /* 0777 */) }
             val lockFile = File(x11TmpDir, ".X0-lock")
-            if (!started.get()) {
+            if (!globalServerStarted.get()) {
                 if (x11SocketFile.exists()) x11SocketFile.delete()
                 if (lockFile.exists()) lockFile.delete()
             }
@@ -193,13 +212,44 @@ class NativeX11Engine(
         widthPx: Int = 1280,
         heightPx: Int = 720,
         xkbConfigRoot: String? = null
-    ): Boolean {
+    ): Boolean = synchronized(globalStartLock) {
         val safeW = widthPx.coerceAtLeast(1)
         val safeH = heightPx.coerceAtLeast(1)
-        if (started.get() && x11SocketFile.exists()) {
-            _status.update { it.copy(serverRunning = true, socketBound = true) }
-            return true
+
+        // Strict process-lifetime singleton: dix_main() MUST execute AT MOST ONCE per Android OS process
+        if (globalServerStarted.get()) {
+            val boundNow = x11SocketFile.exists()
+            _status.update {
+                it.copy(
+                    libraryLoaded = true,
+                    serverRunning = boundNow,
+                    socketBound = boundNow,
+                    clientConnected = globalLorieView?.isConnected == true,
+                    surfaceWidth = if (it.surfaceWidth > 0) it.surfaceWidth else safeW,
+                    surfaceHeight = if (it.surfaceHeight > 0) it.surfaceHeight else safeH
+                )
+            }
+            if (boundNow) {
+                log("INFO", "[native] Xlorie already active on :0; reusing singleton instance.")
+                val h = ensureLooperHandler()
+                h.post {
+                    tryConnectClient()
+                    activeSurface?.let { s ->
+                        if (s.isValid) {
+                            runCatching { globalCmdEntryPoint?.windowChanged(s) }
+                            globalLorieView?.let { lv ->
+                                if (lv.nativePtr != 0L) {
+                                    lv.updateViewport(0, 0, safeW, safeH, safeW, safeH, 0)
+                                    lv.notifyWindowChange(safeW, safeH, 60, "AeroDesk")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return boundNow
         }
+
         if (!ensureLibraryLoaded()) return false
         if (!prepareSocketDirectory()) return false
 
@@ -219,7 +269,7 @@ class NativeX11Engine(
 
         handler.post {
             try {
-                if (started.get() && x11SocketFile.exists()) {
+                if (globalServerStarted.get()) {
                     startOk.set(true)
                     latch.countDown()
                     return@post
@@ -243,17 +293,17 @@ class NativeX11Engine(
                         _status.update { it.copy(serverRunning = false, lastError = message) }
                     }
                 })
-                cmdEntryPoint = entry
+                globalCmdEntryPoint = entry
 
-                if (lorieView == null) {
-                    lorieView = runCatching { LorieView() }.getOrElse { err ->
+                if (globalLorieView == null) {
+                    globalLorieView = runCatching { LorieView() }.getOrElse { err ->
                         val msg = "LorieView init failed: ${err::class.java.simpleName}: ${err.message}"
                         log("ERROR", msg)
                         appendNativeLog("ERROR: $msg")
                         null
                     }
                 }
-                if (lorieView == null) {
+                if (globalLorieView == null) {
                     latch.countDown()
                     return@post
                 }
@@ -264,15 +314,15 @@ class NativeX11Engine(
                 // Must run on Looper thread for AChoreographer_getInstance()!
                 // Upstream lorieStartServer spawns its own pthread for dix_main() and returns promptly.
                 val ok = entry.start(arrayOf(":0", "-ac", "-nolisten", "tcp"))
-                started.set(ok)
-                startOk.set(ok)
-                if (!ok) {
+                if (ok) {
+                    globalServerStarted.set(true)
+                    startOk.set(true)
+                    startNativeLogDrain(entry)
+                } else {
                     val errMsg = "CmdEntryPoint.start(:0) returned false (check xlorie-native.log / XKB_CONFIG_ROOT)."
                     log("ERROR", errMsg)
                     appendNativeLog("ERROR: $errMsg")
                     _status.update { it.copy(serverRunning = false, socketBound = false, lastError = errMsg) }
-                } else {
-                    startNativeLogDrain(entry)
                 }
             } catch (err: Throwable) {
                 val errMsg = "X11 start crashed: ${err::class.java.simpleName}: ${err.message}"
@@ -319,9 +369,13 @@ class NativeX11Engine(
                 tryConnectClient()
                 activeSurface?.let { s ->
                     if (s.isValid) {
-                        runCatching { cmdEntryPoint?.windowChanged(s) }
-                        lorieView?.updateViewport(0, 0, safeW, safeH, safeW, safeH, 0)
-                        lorieView?.notifyWindowChange(safeW, safeH, 60, "AeroDesk")
+                        runCatching { globalCmdEntryPoint?.windowChanged(s) }
+                        globalLorieView?.let { lv ->
+                            if (lv.nativePtr != 0L) {
+                                lv.updateViewport(0, 0, safeW, safeH, safeW, safeH, 0)
+                                lv.notifyWindowChange(safeW, safeH, 60, "AeroDesk")
+                            }
+                        }
                     }
                 }
             }
@@ -334,14 +388,14 @@ class NativeX11Engine(
     }
 
     private fun startNativeLogDrain(entry: CmdEntryPoint) {
-        if (logDrainThread?.isAlive == true) return
+        if (globalLogDrainThread?.isAlive == true) return
         val pfd: ParcelFileDescriptor = runCatching { entry.logcatOutput }.getOrNull() ?: return
-        logDrainThread = Thread({
+        globalLogDrainThread = Thread({
             runCatching {
                 ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
                     BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8)).use { br ->
                         var count = 0
-                        while (started.get() && count < 500) {
+                        while (globalServerStarted.get() && count < 500) {
                             val line = br.readLine() ?: break
                             appendNativeLog(line)
                             if (line.contains("Fatal", true) || line.contains("error", true) || line.contains("abort", true)) {
@@ -359,8 +413,8 @@ class NativeX11Engine(
     }
 
     private fun tryConnectClient() {
-        val entry = cmdEntryPoint ?: return
-        val lv = lorieView ?: return
+        val entry = globalCmdEntryPoint ?: return
+        val lv = globalLorieView ?: return
         if (lv.nativePtr == 0L) return
         if (lv.isConnected) {
             _status.update { it.copy(clientConnected = true) }
@@ -405,7 +459,7 @@ class NativeX11Engine(
         log("INFO", "[X11 Engine] Surface ready: ${safeW}x${safeH}")
         val h = ensureLooperHandler()
         h.post {
-            if (!started.get()) {
+            if (!globalServerStarted.get()) {
                 // Only start server automatically if XKB assets exist; otherwise Wine launch will trigger it explicitly
                 if (resolveXkbConfigRoot(null) != null) {
                     Thread({ startServer(safeW, safeH) }, "AeroDesk-X11-Attach").start()
@@ -413,8 +467,8 @@ class NativeX11Engine(
                 return@post
             }
             if (surface.isValid) {
-                runCatching { cmdEntryPoint?.windowChanged(surface) }
-                lorieView?.let { lv ->
+                runCatching { globalCmdEntryPoint?.windowChanged(surface) }
+                globalLorieView?.let { lv ->
                     if (lv.nativePtr != 0L) {
                         lv.updateViewport(0, 0, safeW, safeH, safeW, safeH, 0)
                         lv.notifyWindowChange(safeW, safeH, 60, "AeroDesk")
@@ -429,7 +483,7 @@ class NativeX11Engine(
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
         _status.update { it.copy(surfaceWidth = safeW, surfaceHeight = safeH) }
-        lorieView?.let { lv ->
+        globalLorieView?.let { lv ->
             if (lv.nativePtr != 0L) {
                 lv.updateViewport(0, 0, safeW, safeH, safeW, safeH, 0)
                 lv.notifyWindowChange(safeW, safeH, 60, "AeroDesk")
@@ -441,17 +495,17 @@ class NativeX11Engine(
         activeSurface = null
         surfaceReadyFlag = false
         surfaceReadyLatch = CountDownLatch(1)
-        runCatching { cmdEntryPoint?.windowChanged(null) }
+        runCatching { globalCmdEntryPoint?.windowChanged(null) }
     }
 
     fun sendMouseEvent(x: Float, y: Float, button: Int, down: Boolean, relative: Boolean = false) {
-        val lv = lorieView ?: return
+        val lv = globalLorieView ?: return
         if (lv.nativePtr == 0L) return
         lv.injectMouseEvent(x, y, button, down, relative)
     }
 
     fun sendKeyEvent(keyCode: Int, down: Boolean, scanCode: Int = 0) {
-        val lv = lorieView ?: return
+        val lv = globalLorieView ?: return
         if (lv.nativePtr == 0L) return
         lv.injectKeyEvent(scanCode, keyCode, down)
     }
@@ -463,13 +517,13 @@ class NativeX11Engine(
 
     fun sendText(text: String) {
         if (text.isEmpty()) return
-        val lv = lorieView ?: return
+        val lv = globalLorieView ?: return
         if (lv.nativePtr == 0L) return
         lv.injectTextEvent(text.toByteArray(StandardCharsets.UTF_8))
     }
 
     fun sendAndroidKey(event: KeyEvent): Boolean {
-        val lv = lorieView ?: return false
+        val lv = globalLorieView ?: return false
         if (lv.nativePtr == 0L) return false
         val down = event.action == KeyEvent.ACTION_DOWN
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
@@ -483,32 +537,39 @@ class NativeX11Engine(
         }.getOrDefault(emptyList())
     }
 
+    /**
+     * Intentionally keeps the Xlorie process-lifetime singleton and live X0 socket intact.
+     * Xorg's static serverGeneration cannot reset in-process after dix_main exits, so stopping
+     * Wine only terminates chroot clients and detaches/clips the view surface.
+     */
     fun stopServer() {
-        started.set(false)
         detachSurface()
-        val lv = lorieView
-        lorieView = null
-        val h = looperHandler
-        if (lv != null && h != null) {
-            h.post { runCatching { lv.destroy() } }
-        } else {
-            runCatching { lv?.destroy() }
-        }
-        cmdEntryPoint = null
-        runCatching { logDrainThread?.interrupt() }
-        logDrainThread = null
-        runCatching {
-            if (x11SocketFile.exists()) x11SocketFile.delete()
-            File(x11TmpDir, ".X0-lock").takeIf { it.exists() }?.delete()
-        }
+        val boundNow = globalServerStarted.get() && x11SocketFile.exists()
         _status.update {
-            it.copy(serverRunning = false, socketBound = false, clientConnected = false)
+            it.copy(
+                serverRunning = boundNow,
+                socketBound = boundNow,
+                clientConnected = globalLorieView?.isConnected == true
+            )
         }
-        log("INFO", "Stopped native X11 server.")
+        log("INFO", "[native] Keeping Xlorie singleton alive on :0 (X0 socket preserved).")
     }
 
     companion object {
         private val loadLock = Any()
+        private val globalStartLock = Any()
+        private val globalServerStarted = AtomicBoolean(false)
+        private val globalLogCleared = AtomicBoolean(false)
+        @Volatile
+        private var globalLooperThread: HandlerThread? = null
+        @Volatile
+        private var globalLooperHandler: Handler? = null
+        @Volatile
+        private var globalLogDrainThread: Thread? = null
+        @Volatile
+        private var globalCmdEntryPoint: CmdEntryPoint? = null
+        @Volatile
+        private var globalLorieView: LorieView? = null
         @Volatile
         private var nativeLibLoaded: Boolean = false
         @Volatile
