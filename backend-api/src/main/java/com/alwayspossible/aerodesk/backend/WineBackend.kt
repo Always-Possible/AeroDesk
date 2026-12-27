@@ -23,6 +23,8 @@ data class WineDiagnosticSnapshot(
     val installedVersion: String = "Not installed",
     val wineBinaryArch: String = "unknown",
     val box64Version: String = "unknown",
+    val wow64Ok: Boolean = false,
+    val wow64Detail: String = "unknown",
     val turnipIcdPresent: Boolean = false,
     val activeMounts: Map<String, Boolean> = emptyMap(),
     val kgslPresent: Boolean = false,
@@ -375,7 +377,9 @@ class WineBackend(
                         "WINEDLLOVERRIDES=mscoree,mshtml= " +
                         "WINEESYNC=0 " +
                         "WINEFSYNC=0 " +
+                        "WINEDLLPATH=$WINE_DLL_PATH " +
                         "BOX64_DYNAREC=1 " +
+                        "BOX64_MMAP32=1 " +
                         "BOX64_LOG=1 " +
                         "WINEDEBUG=err+all,fixme-all " +
                         "sh -c '/usr/local/bin/wineboot --init >> $WINE_LOG_FILE 2>&1 || /usr/local/bin/wine wineboot --init >> $WINE_LOG_FILE 2>&1; /usr/local/bin/wineserver -w >> $WINE_LOG_FILE 2>&1'"
@@ -415,6 +419,38 @@ class WineBackend(
         val zRes = provider.exec(postPrefixScript, timeoutMs = 15_000L)
         onOutput("[wine-x11] Drive map verified: ${zRes.stdout.trim()} (D:=/mnt/phone, W:=/workspace)")
 
+        // 4b. Verify & auto-repair WoW64 syswow64 prefix DLLs + log 1-line WoW64 preflight
+        val wow64CheckScript = buildString {
+            appendLine("R='${shQuote(rootPath)}'")
+            appendLine("I386=\"\$R/opt/aerodesk/wine/lib/wine/i386-windows/kernel32.dll\"")
+            appendLine("W64=\"\$R/opt/aerodesk/wine/lib/wine/x86_64-windows/wow64.dll\"")
+            appendLine("SYSK=\"\$R/root/.wine/drive_c/windows/syswow64/kernel32.dll\"")
+            appendLine("SYSN=\"\$R/root/.wine/drive_c/windows/syswow64/ntdll.dll\"")
+            appendLine("REPAIRED=0")
+            appendLine("if [ -s \"\$I386\" ] && { [ ! -s \"\$SYSK\" ] || [ ! -s \"\$SYSN\" ]; }; then")
+            appendLine("  echo '[wine-x11] syswow64 DLL missing; running wineboot -u to populate WoW64 prefix...' >> \"\$R$WINE_LOG_FILE\"")
+            appendLine(
+                "  chroot \"\$R\" /usr/bin/env -i " +
+                    "HOME=/root WINEPREFIX=/root/.wine XDG_RUNTIME_DIR=/tmp/runtime-root " +
+                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DISPLAY=:0 " +
+                    "WINEARCH=win64 WINEDLLOVERRIDES=mscoree,mshtml= WINEESYNC=0 WINEFSYNC=0 " +
+                    "WINEDLLPATH=$WINE_DLL_PATH BOX64_DYNAREC=1 BOX64_MMAP32=1 BOX64_LOG=1 WINEDEBUG=err+all,fixme-all " +
+                    "sh -c '/usr/local/bin/wineboot -u >> $WINE_LOG_FILE 2>&1; /usr/local/bin/wineserver -w >> $WINE_LOG_FILE 2>&1' || true"
+            )
+            appendLine("  REPAIRED=1")
+            appendLine("fi")
+            appendLine("S_I386=\$(stat -c '%s' \"\$I386\" 2>/dev/null || echo 0)")
+            appendLine("S_W64=\$(stat -c '%s' \"\$W64\" 2>/dev/null || echo 0)")
+            appendLine("S_SYSK=\$(stat -c '%s' \"\$SYSK\" 2>/dev/null || echo 0)")
+            appendLine("LINE=\"[wine-x11] WoW64 preflight: i386/kernel32.dll=\${S_I386}B x86_64/wow64.dll=\${S_W64}B syswow64/kernel32.dll=\${S_SYSK}B repaired=\$REPAIRED\"")
+            appendLine("echo \"\$LINE\" >> \"\$R$WINE_LOG_FILE\"")
+            appendLine("echo \"\$LINE\"")
+        }
+        val wowRes = provider.exec(wow64CheckScript, timeoutMs = 45_000L)
+        if (wowRes.stdout.isNotBlank()) {
+            onOutput(wowRes.stdout.trim())
+        }
+
         // 5. Write exact target executable path to aerodesk-target-exe (zero shell word-splitting on spaces/parentheses!)
         val targetExeFile = File(hostX11Dir, TARGET_EXE_NAME)
         runCatching {
@@ -452,7 +488,9 @@ class WineBackend(
                         "WINEDLLOVERRIDES=mscoree,mshtml= " +
                         "WINEESYNC=0 " +
                         "WINEFSYNC=0 " +
+                        "WINEDLLPATH=$WINE_DLL_PATH " +
                         "BOX64_DYNAREC=1 " +
+                        "BOX64_MMAP32=1 " +
                         "BOX64_LOG=1 " +
                         "WINEDEBUG=err+all,fixme-all " +
                         "VK_ICD_FILENAMES=$TURNIP_ICD_PATH " +
@@ -472,7 +510,9 @@ class WineBackend(
                         "WINEDLLOVERRIDES=mscoree,mshtml= " +
                         "WINEESYNC=0 " +
                         "WINEFSYNC=0 " +
+                        "WINEDLLPATH=$WINE_DLL_PATH " +
                         "BOX64_DYNAREC=1 " +
+                        "BOX64_MMAP32=1 " +
                         "BOX64_LOG=1 " +
                         "WINEDEBUG=err+all,fixme-all " +
                         "VK_ICD_FILENAMES=$TURNIP_ICD_PATH " +
@@ -564,11 +604,11 @@ class WineBackend(
             appendLine("for p in /proc/[0-9]*; do")
             appendLine("  pid=\"\${p#/proc/}\"")
             appendLine("  if [ \"\$pid\" = \"\$SELF\" ] || [ \"\$pid\" = \"\$\$\" ] || [ \"\$pid\" = \"\$PPID\" ]; then continue; fi")
-            appendLine("  rt=\$(readlink \"\$p/root\" 2>/dev/null || true)")
-            appendLine("  if [ \"\$rt\" = \"\$R\" ]; then PIDS=\"\$PIDS \$pid\"; continue; fi")
             appendLine("  c=\$(cat \"\$p/comm\" 2>/dev/null || true)")
             appendLine("  case \"\$c\" in")
-            appendLine("    box64|wine|wine64|wineserver|wineserver64|openbox)")
+            appendLine("    box64|wine|wine64|wineserver|wineserver64|python3|openbox)")
+            appendLine("      rt=\$(readlink \"\$p/root\" 2>/dev/null || true)")
+            appendLine("      if [ \"\$rt\" = \"\$R\" ]; then PIDS=\"\$PIDS \$pid\"; continue; fi")
             appendLine("      exe=\$(readlink \"\$p/exe\" 2>/dev/null || true)")
             appendLine("      case \"\$exe\" in *'(deleted)'*|*runtime-packs*) PIDS=\"\$PIDS \$pid\" ;; esac ;;")
             appendLine("  esac")
@@ -580,7 +620,7 @@ class WineBackend(
             appendLine("fi")
             appendLine("exit 0")
         }
-        val res = runCatching { provider.exec(sweepScript, timeoutMs = 4_000L) }.getOrNull()
+        val res = runCatching { provider.exec(sweepScript, timeoutMs = 3_000L) }.getOrNull()
         if (res != null && res.exitCode != 0) {
             onOutput("[wine-x11] Process sweep skipped (exit ${res.exitCode})")
         }
@@ -678,11 +718,18 @@ class WineBackend(
             appendLine("  echo \"BOX64:\$BV\"")
             appendLine("else echo 'BOX64:missing'; fi")
             appendLine("if [ -S \"\$R/tmp/.X11-unix/X0\" ]; then echo 'X11SOCK:1'; else echo 'X11SOCK:0'; fi")
+            appendLine("I386_OK=0; W64_OK=0; SYSK_OK=0")
+            appendLine("[ -s \"\$R/opt/aerodesk/wine/lib/wine/i386-windows/kernel32.dll\" ] && I386_OK=1")
+            appendLine("[ -s \"\$R/opt/aerodesk/wine/lib/wine/x86_64-windows/wow64.dll\" ] && W64_OK=1")
+            appendLine("[ -s \"\$R/root/.wine/drive_c/windows/syswow64/kernel32.dll\" ] && SYSK_OK=1")
+            appendLine("echo \"WOW64:\$I386_OK,\$W64_OK,\$SYSK_OK\"")
         }
         val res = provider.exec(probeScript, timeoutMs = 8_000L)
         val mounts = linkedMapOf<String, Boolean>()
         var arch = "unknown"
         var box64 = "unknown"
+        var wow64Ok = false
+        var wow64Detail = "unknown"
         res.stdout.lineSequence().forEach { line ->
             when {
                 line.startsWith("MNT:") -> {
@@ -692,6 +739,25 @@ class WineBackend(
                 line.startsWith("ARCH:") -> arch = line.removePrefix("ARCH:").trim()
                 line.startsWith("BOX64:") -> box64 = line.removePrefix("BOX64:").trim().ifBlank { "installed (no version output)" }
                 line.startsWith("X11SOCK:") -> mounts["X11 X0 socket"] = line.removePrefix("X11SOCK:").trim() == "1"
+                line.startsWith("WOW64:") -> {
+                    val parts = line.removePrefix("WOW64:").split(",")
+                    if (parts.size == 3) {
+                        val i386 = parts[0] == "1"
+                        val w64 = parts[1] == "1"
+                        val sysk = parts[2] == "1"
+                        wow64Ok = i386 && w64 && sysk
+                        wow64Detail = if (wow64Ok) {
+                            "OK (i386/kernel32 + wow64 + syswow64)"
+                        } else {
+                            val missing = buildList {
+                                if (!i386) add("i386/kernel32.dll")
+                                if (!w64) add("x86_64/wow64.dll")
+                                if (!sysk) add("syswow64/kernel32.dll")
+                            }
+                            "Missing: ${missing.joinToString(", ")}"
+                        }
+                    }
+                }
             }
         }
         WineDiagnosticSnapshot(
@@ -699,11 +765,23 @@ class WineBackend(
             installedVersion = ver,
             wineBinaryArch = arch,
             box64Version = box64,
+            wow64Ok = wow64Ok,
+            wow64Detail = wow64Detail,
             turnipIcdPresent = icdOk,
             activeMounts = mounts,
             kgslPresent = kgslOk,
             wineLogTail = logTail
         )
+    }
+
+    suspend fun isWinePidAlive(): Boolean = withContext(Dispatchers.IO) {
+        val packDir = activePackDir ?: packManager.getInstalledPackDir(context, PACK_ID) ?: return@withContext false
+        val provider = providerResolver()
+        if (provider.kind != PrivilegeKind.ROOT_SU) return@withContext true
+        val rootPath = runCatching { packDir.canonicalPath }.getOrNull() ?: return@withContext false
+        val script = "R='${shQuote(rootPath)}'; if [ -f \"\$R$PID_FILE\" ]; then P=\$(cat \"\$R$PID_FILE\" 2>/dev/null || true); case \"\$P\" in ''|*[!0-9]*) echo DEAD ;; *) kill -0 \"\$P\" 2>/dev/null && echo ALIVE || echo DEAD ;; esac; else echo DEAD; fi"
+        val res = runCatching { provider.exec(script, timeoutMs = 2_000L) }.getOrNull() ?: return@withContext true
+        res.stdout.contains("ALIVE")
     }
 
     suspend fun moveX11Window(winId: String, x: Int, y: Int): Boolean = withContext(Dispatchers.IO) {
@@ -827,9 +905,18 @@ class WineBackend(
         if (!f.exists() || f.length() <= 0L) return
         val lines = runCatching { f.readLines() }.getOrDefault(emptyList())
         val filtered = lines.filter {
-            it.contains("wine:", true) || it.contains("err:", true) ||
-                it.contains("failed", true) || it.contains("ERROR", true) ||
-                it.contains("not found", true) || it.contains("cannot open", true)
+            val low = it.lowercase()
+            low.contains("wine: could not load") ||
+                low.contains("wine: failed to open") ||
+                low.contains("status c000") ||
+                low.contains("err:module:") ||
+                low.contains("unhandled exception") ||
+                low.contains("wine:") ||
+                low.contains("err:") ||
+                low.contains("failed") ||
+                low.contains("error") ||
+                low.contains("not found") ||
+                low.contains("cannot open")
         }
         (if (filtered.isNotEmpty()) filtered else lines).takeLast(10).forEach {
             onOutput("[wine] $it")
@@ -850,6 +937,7 @@ class WineBackend(
         private const val WATCH_LOG_FILE = "/tmp/.X11-unix/x11-watch.log"
         private const val WATCH_PID_FILE = "/tmp/.X11-unix/x11-watch.pid"
         private const val TARGET_EXE_NAME = "aerodesk-target-exe"
+        private const val WINE_DLL_PATH = "/opt/aerodesk/wine/lib/wine/x86_64-windows:/opt/aerodesk/wine/lib/wine/i386-windows:/opt/aerodesk/wine/lib/wine/x86_64-unix"
         private const val MIN_WINE_RAM_MB = 6500L
 
         private const val MOUNTINFO_HELPER_SH =
@@ -871,8 +959,10 @@ class WineBackend(
             export WINEARCH=win64
             export WINEESYNC=0
             export WINEFSYNC=0
+            export WINEDLLPATH="/opt/aerodesk/wine/lib/wine/x86_64-windows:/opt/aerodesk/wine/lib/wine/i386-windows:/opt/aerodesk/wine/lib/wine/x86_64-unix"
             export WINEDLLOVERRIDES="${'$'}{WINEDLLOVERRIDES:-mscoree,mshtml=}"
             export BOX64_DYNAREC="${'$'}{BOX64_DYNAREC:-1}"
+            export BOX64_MMAP32=1
             export BOX64_LOG="${'$'}{BOX64_LOG:-1}"
             export WINEDEBUG="${'$'}{WINEDEBUG:-err+all,fixme-all}"
             export VK_ICD_FILENAMES=/opt/aerodesk/packs/turnip/freedreno_icd.aarch64.json
@@ -889,6 +979,16 @@ class WineBackend(
               /usr/local/bin/wine wineboot --init >> "${'$'}LOG_FILE" 2>&1 || true
               /usr/local/bin/wineserver -w >> "${'$'}LOG_FILE" 2>&1 || true
             fi
+            I386_K="/opt/aerodesk/wine/lib/wine/i386-windows/kernel32.dll"
+            W64_D="/opt/aerodesk/wine/lib/wine/x86_64-windows/wow64.dll"
+            SYSW_K="${'$'}WINEPREFIX/drive_c/windows/syswow64/kernel32.dll"
+            SYSW_N="${'$'}WINEPREFIX/drive_c/windows/syswow64/ntdll.dll"
+            if [ -s "${'$'}I386_K" ] && { [ ! -s "${'$'}SYSW_K" ] || [ ! -s "${'$'}SYSW_N" ]; }; then
+              echo "[wine-x11] syswow64 incomplete; running wineboot -u..." >> "${'$'}LOG_FILE"
+              /usr/local/bin/wineboot -u >> "${'$'}LOG_FILE" 2>&1 || /usr/local/bin/wine wineboot -u >> "${'$'}LOG_FILE" 2>&1 || true
+              /usr/local/bin/wineserver -w >> "${'$'}LOG_FILE" 2>&1 || true
+            fi
+            echo "[wine-x11] WoW64 preflight: i386/kernel32.dll=${'$'}(stat -c '%s' "${'$'}I386_K" 2>/dev/null || echo 0)B x86_64/wow64.dll=${'$'}(stat -c '%s' "${'$'}W64_D" 2>/dev/null || echo 0)B syswow64/kernel32.dll=${'$'}(stat -c '%s' "${'$'}SYSW_K" 2>/dev/null || echo 0)B" >> "${'$'}LOG_FILE"
             if [ -d "${'$'}WINEPREFIX/dosdevices" ]; then
               ln -sfn / "${'$'}WINEPREFIX/dosdevices/z:" 2>/dev/null || true
               [ -d /mnt/phone ] && ln -sfn /mnt/phone "${'$'}WINEPREFIX/dosdevices/d:" 2>/dev/null || true

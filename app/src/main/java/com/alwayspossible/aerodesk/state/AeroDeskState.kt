@@ -3041,9 +3041,7 @@ class AeroDeskController(
                 val wineLines = wineBackend.readRecentLogs()
                 if (wineLines.size > lastWineLogCount) {
                     wineLines.drop(lastWineLogCount).forEach { line ->
-                        val lvl = if (line.contains("error", true) || line.contains("err:", true) || line.contains("failed", true)) {
-                            LogLevel.ERROR
-                        } else LogLevel.INFO
+                        val lvl = if (isWineErrorLine(line)) LogLevel.ERROR else LogLevel.INFO
                         AeroDiagnostics.log(LogCategory.WINE_BOX64, lvl, line)
                     }
                     lastWineLogCount = wineLines.size
@@ -3060,20 +3058,34 @@ class AeroDeskController(
                     }
                 }
 
-                val timeoutMs = if (wineBackend.wasLastLaunchFirstInit) 60_000L else 25_000L
-                if (!everMappedWindow && !warnedNoWindow && System.currentTimeMillis() - watchStartedMs >= timeoutMs) {
+                val elapsedMs = System.currentTimeMillis() - watchStartedMs
+                val fatalWineErr = if (!everMappedWindow && !warnedNoWindow) {
+                    wineLines.lastOrNull { isFatalWineLaunchError(it) }
+                } else null
+                val exitedEarly = if (!everMappedWindow && !warnedNoWindow && fatalWineErr == null && elapsedMs >= 3_000L && (elapsedMs % 1_000L < 280L)) {
+                    !wineBackend.isWinePidAlive()
+                } else false
+
+                if (!everMappedWindow && !warnedNoWindow && (fatalWineErr != null || exitedEarly)) {
                     warnedNoWindow = true
-                    val isWow64WebStub = wineLines.any { it.contains("in experimental WoW64 mode", ignoreCase = true) } &&
-                        wineLines.any { it.contains("err:environ:init_peb", ignoreCase = true) }
-                    val tailErr = wineLines
-                        .lastOrNull {
-                            it.contains("error", true) || it.contains("not owned", true) ||
-                                it.contains("failed", true) || it.contains("err:", true)
-                        } ?: wineLines.lastOrNull()
+                    val tailErr = fatalWineErr ?: wineLines.lastOrNull { isWineErrorLine(it) } ?: wineLines.lastOrNull()
+                    val msg = if (!tailErr.isNullOrBlank()) {
+                        "Wine exited: ${tailErr.take(110)}"
+                    } else {
+                        "Wine exited early with no window — check Diagnostics & Logs"
+                    }
+                    AeroDiagnostics.logError(LogCategory.WINE_BOX64, msg)
+                    _uiState.update { it.copy(wineStatusToast = msg, x11Windows = emptyList(), focusedX11WindowId = null) }
+                    refreshWineApps()
+                    break
+                }
+
+                val timeoutMs = if (wineBackend.wasLastLaunchFirstInit) 60_000L else 25_000L
+                if (!everMappedWindow && !warnedNoWindow && elapsedMs >= timeoutMs) {
+                    warnedNoWindow = true
+                    val tailErr = wineLines.lastOrNull { isWineErrorLine(it) } ?: wineLines.lastOrNull()
                     val timeoutSec = timeoutMs / 1000L
-                    val msg = if (isWow64WebStub) {
-                        "32-bit web installer timed out in WoW64 mode — use 64-bit offline installers or native AeroBrowser"
-                    } else if (!tailErr.isNullOrBlank()) {
+                    val msg = if (!tailErr.isNullOrBlank()) {
                         "No Win32 window after ${timeoutSec}s: ${tailErr.take(90)} (check Diagnostics & Logs)"
                     } else {
                         "No Win32 window mapped after ${timeoutSec}s — check Settings -> Diagnostics & Logs"
@@ -3145,6 +3157,26 @@ class AeroDeskController(
                 stopBackend("wine-desktop")
             }
         }
+    }
+
+    private fun isWineErrorLine(line: String): Boolean {
+        val low = line.lowercase()
+        return low.contains("wine: could not load") ||
+            low.contains("wine: failed to open") ||
+            low.contains("status c000") ||
+            low.contains("err:module:") ||
+            low.contains("unhandled exception") ||
+            low.contains("error") ||
+            low.contains("err:") ||
+            low.contains("failed")
+    }
+
+    private fun isFatalWineLaunchError(line: String): Boolean {
+        val low = line.lowercase()
+        return low.contains("wine: could not load") ||
+            low.contains("wine: failed to open") ||
+            low.contains("status c000") ||
+            low.contains("unhandled exception")
     }
 
     fun clearWineToast() {
@@ -3229,6 +3261,17 @@ class AeroDeskController(
                     )
                     add(
                         HealthCheckItem(
+                            "WoW64 (32-bit)",
+                            when {
+                                !wineDiag.packInstalled -> HealthStatus.WARN
+                                wineDiag.wow64Ok -> HealthStatus.OK
+                                else -> HealthStatus.FAIL
+                            },
+                            wineDiag.wow64Detail
+                        )
+                    )
+                    add(
+                        HealthCheckItem(
                             "Box64",
                             if (wineDiag.box64Version.contains("Box64", true)) HealthStatus.OK
                             else if (wineDiag.box64Version == "missing") HealthStatus.FAIL
@@ -3284,9 +3327,7 @@ class AeroDeskController(
             }
             AeroDiagnostics.updateHealthItems(items)
             wineDiag?.wineLogTail?.takeLast(10)?.forEach { line ->
-                val lvl = if (line.contains("error", true) || line.contains("err:", true) || line.contains("failed", true)) {
-                    LogLevel.ERROR
-                } else LogLevel.INFO
+                val lvl = if (isWineErrorLine(line)) LogLevel.ERROR else LogLevel.INFO
                 AeroDiagnostics.log(LogCategory.WINE_BOX64, lvl, line)
             }
         }

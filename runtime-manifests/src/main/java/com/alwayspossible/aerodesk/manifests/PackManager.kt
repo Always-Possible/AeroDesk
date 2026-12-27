@@ -904,20 +904,38 @@ class PackManager {
             }
         }
 
-        for ((target, linkPath) in pendingHardlinks) {
-            val src = resolveSafeEntryLexical(destCanonical, linkPath)
-            if (src.exists() && src.isFile) {
-                target.parentFile?.mkdirs()
-                if (target.exists() || isSymlink(target)) target.delete()
-                val linked = runCatching {
-                    Os.link(src.absolutePath, target.absolutePath)
-                    true
-                }.getOrDefault(false)
-                if (!linked) {
-                    runCatching { src.copyTo(target, overwrite = true) }
+        var remainingHardlinks = pendingHardlinks.toList()
+        var pass = 0
+        while (remainingHardlinks.isNotEmpty() && pass < 2) {
+            pass++
+            val deferred = mutableListOf<Pair<File, String>>()
+            for ((target, linkPath) in remainingHardlinks) {
+                val src = resolveSafeEntryLexical(destCanonical, linkPath)
+                if (src.exists() && !src.isDirectory) {
+                    target.parentFile?.mkdirs()
+                    if (target.exists() || isSymlink(target)) target.delete()
+                    val linked = runCatching {
+                        Os.link(src.absolutePath, target.absolutePath)
+                        true
+                    }.getOrDefault(false)
+                    if (!linked) {
+                        runCatching { src.copyTo(target, overwrite = true) }
+                    }
+                    count++
+                } else if (isSymlink(src)) {
+                    target.parentFile?.mkdirs()
+                    if (target.exists() || isSymlink(target)) target.delete()
+                    val symTarget = runCatching { Os.readlink(src.absolutePath) }.getOrNull()
+                    if (!symTarget.isNullOrEmpty()) {
+                        runCatching { Os.symlink(symTarget, target.absolutePath) }
+                        count++
+                    }
+                } else {
+                    deferred.add(target to linkPath)
                 }
-                count++
             }
+            if (deferred.size == remainingHardlinks.size) break
+            remainingHardlinks = deferred
         }
 
         onExtractProgress?.invoke(archiveFile.length(), count)
