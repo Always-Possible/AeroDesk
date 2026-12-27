@@ -10,6 +10,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import com.alwayspossible.aerodesk.BuildConfig
 import com.alwayspossible.aerodesk.apps.AndroidAppRepository
 import com.alwayspossible.aerodesk.apps.InstalledAndroidApp
+import com.alwayspossible.aerodesk.apps.InstalledWineApp
+import com.alwayspossible.aerodesk.apps.WineAppIndexer
 import com.alwayspossible.aerodesk.backend.AvfVmBackend
 import com.alwayspossible.aerodesk.backend.NativeX11SocketTransport
 import com.alwayspossible.aerodesk.browser.BrowserController
@@ -92,6 +94,7 @@ enum class WindowKind(val defaultTitle: String, val glyph: DesktopGlyph) {
 
 enum class StartMenuTab(val label: String) {
     WINDOWS_SHELL("Windows Shell"),
+    WINDOWS_APPS("Windows Apps"),
     ANDROID_APPS("Android Apps")
 }
 
@@ -107,7 +110,8 @@ data class ExplorerTab(
     val label: String,
     val location: ExplorerLocation,
     val relPath: String,
-    val phoneRelPath: String = ""
+    val phoneRelPath: String = "",
+    val wineCRelPath: String = ""
 )
 
 enum class SnapLayout {
@@ -147,6 +151,7 @@ enum class ExplorerLocation(val label: String, val relPath: String?) {
     DOCUMENTS("Documents", "Documents"),
     PICTURES("Pictures", "Pictures"),
     THIS_PC("This PC", null),
+    WINE_C_DRIVE("Local Disk (C:)", null),
     PHONE_STORAGE("Phone Storage (D:)", ""),
     RECYCLE_BIN("Recycle Bin", "RecycleBin"),
     Z_DRIVE("Z:\\ (Runtime Preview)", null),
@@ -259,9 +264,11 @@ data class AeroDeskUiState(
     val win32Focused: Boolean = false,
     val activeWineLabel: String? = null,
     val wineStatusToast: String? = null,
-    // Android Apps Launcher
+    // Android Apps Launcher & Indexed Wine Apps
     val androidApps: List<InstalledAndroidApp> = emptyList(),
     val androidAppsLoading: Boolean = true,
+    val wineApps: List<InstalledWineApp> = emptyList(),
+    val wineAppsLoading: Boolean = false,
     val startMenuTab: StartMenuTab = StartMenuTab.WINDOWS_SHELL,
     val startMenuFilter: StartMenuFilter = StartMenuFilter.ALL,
     val webAppInstallerOpen: Boolean = false,
@@ -291,6 +298,7 @@ data class AeroDeskUiState(
     // File Explorer & Phone Storage
     val hasPhoneStoragePermission: Boolean = false,
     val phoneStorageRelPath: String = "",
+    val wineCRelPath: String = "",
     val phoneRestrictedNotice: String? = null,
     val explorerLocation: ExplorerLocation = ExplorerLocation.THIS_PC,
     val explorerRelPath: String = "Desktop",
@@ -372,6 +380,7 @@ class AeroDeskController(
         sessionTokenHex = hostBridgeDaemon.sessionTokenHex
     )
     val packManager = PackManager()
+    private val wineAppIndexer = WineAppIndexer(appContext, packManager)
     private val updater = AeroDeskUpdater(appContext, packManager)
     private val packCancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
     private val packQueueLock = Any()
@@ -469,6 +478,7 @@ class AeroDeskController(
                 }
             }
             refreshAndroidApps()
+            refreshWineApps()
             startTelemetryPolling()
 
             _uiState.update { it.copy(bootProgress = 1.0f) }
@@ -832,6 +842,32 @@ class AeroDeskController(
         }
     }
 
+    fun refreshWineApps() {
+        val provider = _uiState.value.privilegeSnapshot?.activeProvider ?: StandardProvider()
+        _uiState.update { it.copy(wineAppsLoading = true) }
+        scope.launch {
+            val apps = wineAppIndexer.scanInstalledApps(provider)
+            _uiState.update { it.copy(wineApps = apps, wineAppsLoading = false) }
+        }
+    }
+
+    fun togglePinWineApp(app: InstalledWineApp) {
+        updatePersonalization { p ->
+            val exists = p.pinnedWineApps.any { it.chrootExePath.equals(app.chrootExePath, ignoreCase = true) }
+            val next = if (exists) {
+                p.pinnedWineApps.filterNot { it.chrootExePath.equals(app.chrootExePath, ignoreCase = true) }
+            } else {
+                p.pinnedWineApps + app
+            }
+            p.copy(pinnedWineApps = next)
+        }
+    }
+
+    fun launchWineApp(app: InstalledWineApp) {
+        dismissOverlays()
+        openWineWindow(exePath = app.chrootExePath, title = app.name)
+    }
+
     fun setStartMenuTab(tab: StartMenuTab) {
         _uiState.update { it.copy(startMenuTab = tab) }
     }
@@ -936,7 +972,11 @@ class AeroDeskController(
     fun selectExplorerTab(index: Int) {
         val tab = _uiState.value.explorerTabs.getOrNull(index) ?: return
         _uiState.update { it.copy(activeExplorerTabIndex = index) }
-        val explicitRel = if (tab.location == ExplorerLocation.PHONE_STORAGE) tab.phoneRelPath else tab.relPath
+        val explicitRel = when (tab.location) {
+            ExplorerLocation.PHONE_STORAGE -> tab.phoneRelPath
+            ExplorerLocation.WINE_C_DRIVE -> tab.wineCRelPath
+            else -> tab.relPath
+        }
         navigateExplorer(tab.location, explicitRel, pushHistory = false)
     }
 
@@ -952,7 +992,11 @@ class AeroDeskController(
         }.coerceIn(0, nextTabs.lastIndex)
         _uiState.update { it.copy(explorerTabs = nextTabs, activeExplorerTabIndex = nextActive) }
         val target = nextTabs[nextActive]
-        val explicitRel = if (target.location == ExplorerLocation.PHONE_STORAGE) target.phoneRelPath else target.relPath
+        val explicitRel = when (target.location) {
+            ExplorerLocation.PHONE_STORAGE -> target.phoneRelPath
+            ExplorerLocation.WINE_C_DRIVE -> target.wineCRelPath
+            else -> target.relPath
+        }
         navigateExplorer(target.location, explicitRel, pushHistory = false)
     }
 
@@ -2223,6 +2267,7 @@ class AeroDeskController(
 
         val targetRel = when (location) {
             ExplorerLocation.PHONE_STORAGE -> explicitRelPath ?: ""
+            ExplorerLocation.WINE_C_DRIVE -> explicitRelPath ?: ""
             else -> explicitRelPath ?: location.relPath ?: prevState.explorerRelPath
         }
 
@@ -2241,15 +2286,25 @@ class AeroDeskController(
                 statusMsg = res.error
                 res.entries
             }
+            ExplorerLocation.WINE_C_DRIVE -> {
+                val direct = listWineCDriveDirect(targetRel)
+                if (direct != null) {
+                    direct
+                } else {
+                    statusMsg = "Loading Local Disk (C:)..."
+                    loadWineCDriveViaRoot(targetRel)
+                    emptyList()
+                }
+            }
             ExplorerLocation.Z_DRIVE -> listHostBridgeZDrive()
             else -> emptyList()
         }
 
         _uiState.update { state ->
-            val prevPath = if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
-                state.phoneStorageRelPath
-            } else {
-                state.explorerRelPath
+            val prevPath = when (state.explorerLocation) {
+                ExplorerLocation.PHONE_STORAGE -> state.phoneStorageRelPath
+                ExplorerLocation.WINE_C_DRIVE -> state.wineCRelPath
+                else -> state.explorerRelPath
             }
             val back = if (pushHistory && (state.explorerLocation != location || prevPath != targetRel)) {
                 (state.explorerBackStack + (state.explorerLocation to prevPath)).takeLast(20)
@@ -2259,15 +2314,17 @@ class AeroDeskController(
             val updatedWinTitle = state.windows.map { win ->
                 if (win.kind == WindowKind.EXPLORER) win.copy(title = location.label) else win
             }
-            val nextExplorerRel = if (location == ExplorerLocation.PHONE_STORAGE) state.explorerRelPath else targetRel
+            val nextExplorerRel = if (location == ExplorerLocation.PHONE_STORAGE || location == ExplorerLocation.WINE_C_DRIVE) state.explorerRelPath else targetRel
             val nextPhoneRel = if (location == ExplorerLocation.PHONE_STORAGE) targetRel else state.phoneStorageRelPath
+            val nextWineCRel = if (location == ExplorerLocation.WINE_C_DRIVE) targetRel else state.wineCRelPath
             val updatedTabs = state.explorerTabs.mapIndexed { idx, tab ->
                 if (idx == state.activeExplorerTabIndex) {
                     tab.copy(
                         label = location.label,
                         location = location,
                         relPath = nextExplorerRel,
-                        phoneRelPath = nextPhoneRel
+                        phoneRelPath = nextPhoneRel,
+                        wineCRelPath = nextWineCRel
                     )
                 } else {
                     tab
@@ -2279,6 +2336,7 @@ class AeroDeskController(
                 explorerLocation = location,
                 explorerRelPath = nextExplorerRel,
                 phoneStorageRelPath = nextPhoneRel,
+                wineCRelPath = nextWineCRel,
                 explorerTabs = updatedTabs,
                 phoneRestrictedNotice = restrictedNotice,
                 explorerEntries = sortEntries(entries, state.explorerSortMode),
@@ -2287,6 +2345,96 @@ class AeroDeskController(
                 explorerSelectedRelPath = null,
                 explorerStatusMessage = statusMsg
             )
+        }
+    }
+
+    private fun listWineCDriveDirect(relPath: String): List<WorkspaceEntry>? {
+        val wineBackend = backends.filterIsInstance<WineBackend>().firstOrNull() ?: return null
+        val driveC = wineBackend.getDriveCDir() ?: return null
+        val cleanRel = relPath.trim('/').replace('\\', '/')
+        val target = if (cleanRel.isEmpty()) driveC else File(driveC, cleanRel)
+        if (!target.exists() || !target.isDirectory || !target.canRead()) return null
+        val files = target.listFiles() ?: return null
+        return files.map { f ->
+            val entryRel = if (cleanRel.isEmpty()) f.name else "$cleanRel/${f.name}"
+            WorkspaceEntry(
+                name = f.name,
+                relativePath = entryRel,
+                isDirectory = f.isDirectory,
+                sizeBytes = if (f.isFile) f.length() else 0L,
+                lastModifiedMs = f.lastModified()
+            )
+        }
+    }
+
+    private fun loadWineCDriveViaRoot(relPath: String) {
+        scope.launch(Dispatchers.IO) {
+            val wineBackend = backends.filterIsInstance<WineBackend>().firstOrNull() ?: return@launch
+            val packDir = packManager.getInstalledPackDir(appContext, WineBackend.PACK_ID)
+            if (packDir == null) {
+                _uiState.update {
+                    if (it.explorerLocation == ExplorerLocation.WINE_C_DRIVE) {
+                        it.copy(explorerStatusMessage = "Wine pack not installed yet. Install it in Apps & Runtimes.")
+                    } else it
+                }
+                return@launch
+            }
+            val provider = _uiState.value.privilegeSnapshot?.activeProvider ?: StandardProvider()
+            if (provider.kind != PrivilegeKind.ROOT_SU) {
+                _uiState.update {
+                    if (it.explorerLocation == ExplorerLocation.WINE_C_DRIVE) {
+                        it.copy(explorerStatusMessage = "ROOT_SU required to browse Wine Local Disk (C:).")
+                    } else it
+                }
+                return@launch
+            }
+            wineBackend.ensureDriveCReadable()
+            val cleanRel = relPath.trim('/').replace('\\', '/')
+            val rootPath = runCatching { packDir.canonicalPath }.getOrNull() ?: return@launch
+            val dirExpr = if (cleanRel.isEmpty()) "$rootPath/root/.wine/drive_c" else "$rootPath/root/.wine/drive_c/$cleanRel"
+            val qDir = dirExpr.replace("'", "'\\''")
+            val script = buildString {
+                appendLine("D='$qDir'")
+                appendLine("if [ ! -d \"\$D\" ]; then echo '__MISSING__'; exit 0; fi")
+                appendLine("chmod 0755 \"\$D\" 2>/dev/null || true")
+                appendLine("ls -1A \"\$D\" 2>/dev/null | while IFS= read -r n; do")
+                appendLine("  if [ -d \"\$D/\$n\" ]; then printf 'D\\t0\\t%s\\n' \"\$n\";")
+                appendLine("  else sz=\$(stat -c '%s' \"\$D/\$n\" 2>/dev/null || wc -c < \"\$D/\$n\" 2>/dev/null || echo 0); printf 'F\\t%s\\t%s\\n' \"\$sz\" \"\$n\"; fi")
+                appendLine("done")
+            }
+            val res = runCatching { provider.exec(script, timeoutMs = 8_000L) }.getOrNull()
+            if (res == null || res.stdout.contains("__MISSING__")) {
+                _uiState.update {
+                    if (it.explorerLocation == ExplorerLocation.WINE_C_DRIVE) {
+                        it.copy(explorerStatusMessage = "Wine drive_c not initialized yet. Launch Wine once first.")
+                    } else it
+                }
+                return@launch
+            }
+            val parsed = res.stdout.lineSequence().mapNotNull { line ->
+                val parts = line.split('\t', limit = 3)
+                if (parts.size < 3) return@mapNotNull null
+                val isDir = parts[0] == "D"
+                val size = parts[1].trim().toLongOrNull() ?: 0L
+                val name = parts[2]
+                if (name.isBlank()) return@mapNotNull null
+                val entryRel = if (cleanRel.isEmpty()) name else "$cleanRel/$name"
+                WorkspaceEntry(
+                    name = name,
+                    relativePath = entryRel,
+                    isDirectory = isDir,
+                    sizeBytes = if (isDir) 0L else size,
+                    lastModifiedMs = 0L
+                )
+            }.toList()
+            _uiState.update { st ->
+                if (st.explorerLocation == ExplorerLocation.WINE_C_DRIVE && st.wineCRelPath == relPath) {
+                    st.copy(
+                        explorerEntries = sortEntries(parsed, st.explorerSortMode),
+                        explorerStatusMessage = null
+                    )
+                } else st
+            }
         }
     }
 
@@ -2307,10 +2455,10 @@ class AeroDeskController(
         val state = _uiState.value
         val prev = state.explorerBackStack.lastOrNull() ?: return
         val newBack = state.explorerBackStack.dropLast(1)
-        val currPath = if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
-            state.phoneStorageRelPath
-        } else {
-            state.explorerRelPath
+        val currPath = when (state.explorerLocation) {
+            ExplorerLocation.PHONE_STORAGE -> state.phoneStorageRelPath
+            ExplorerLocation.WINE_C_DRIVE -> state.wineCRelPath
+            else -> state.explorerRelPath
         }
         val newForward = state.explorerForwardStack + (state.explorerLocation to currPath)
         _uiState.update { it.copy(explorerBackStack = newBack, explorerForwardStack = newForward) }
@@ -2321,10 +2469,10 @@ class AeroDeskController(
         val state = _uiState.value
         val next = state.explorerForwardStack.lastOrNull() ?: return
         val newForward = state.explorerForwardStack.dropLast(1)
-        val currPath = if (state.explorerLocation == ExplorerLocation.PHONE_STORAGE) {
-            state.phoneStorageRelPath
-        } else {
-            state.explorerRelPath
+        val currPath = when (state.explorerLocation) {
+            ExplorerLocation.PHONE_STORAGE -> state.phoneStorageRelPath
+            ExplorerLocation.WINE_C_DRIVE -> state.wineCRelPath
+            else -> state.explorerRelPath
         }
         val newBack = state.explorerBackStack + (state.explorerLocation to currPath)
         _uiState.update { it.copy(explorerBackStack = newBack, explorerForwardStack = newForward) }
@@ -2359,6 +2507,17 @@ class AeroDeskController(
             return
         }
 
+        if (state.explorerLocation == ExplorerLocation.WINE_C_DRIVE) {
+            val curr = state.wineCRelPath.trim('/')
+            if (curr.isEmpty()) {
+                navigateExplorer(ExplorerLocation.THIS_PC)
+            } else {
+                val parent = curr.substringBeforeLast('/', "")
+                navigateExplorer(ExplorerLocation.WINE_C_DRIVE, parent)
+            }
+            return
+        }
+
         val currentRel = state.explorerRelPath.trim('/')
         if (currentRel.contains('/')) {
             val parent = currentRel.substringBeforeLast('/')
@@ -2380,6 +2539,9 @@ class AeroDeskController(
             }
             ExplorerLocation.PHONE_STORAGE -> {
                 navigateExplorer(ExplorerLocation.PHONE_STORAGE, state.phoneStorageRelPath, pushHistory = false)
+            }
+            ExplorerLocation.WINE_C_DRIVE -> {
+                navigateExplorer(ExplorerLocation.WINE_C_DRIVE, state.wineCRelPath, pushHistory = false)
             }
             else -> {
                 navigateExplorer(state.explorerLocation, state.explorerRelPath, pushHistory = false)
@@ -2457,6 +2619,12 @@ class AeroDeskController(
                 _uiState.update {
                     it.copy(explorerStatusMessage = "Cannot open file: ${err.message}")
                 }
+            }
+            return
+        }
+        if (loc == ExplorerLocation.WINE_C_DRIVE) {
+            if (entry.name.endsWith(".exe", ignoreCase = true)) {
+                runExplorerEntryWithWine(entry)
             }
             return
         }
@@ -2764,6 +2932,9 @@ class AeroDeskController(
             }
             appendBackendLog("Stopped ${backend.displayName}.")
             refreshBackendCardsOnly()
+            if (backendId == "wine-desktop") {
+                refreshWineApps()
+            }
         }
     }
 
@@ -2825,6 +2996,7 @@ class AeroDeskController(
                 val wineBackend = backends.filterIsInstance<WineBackend>().firstOrNull()
                 if (wineBackend == null || !wineBackend.isRunning()) {
                     _uiState.update { it.copy(x11Windows = emptyList(), focusedX11WindowId = null) }
+                    refreshWineApps()
                     break
                 }
                 val file = wineBackend.getX11WindowStateFile()
@@ -2884,13 +3056,17 @@ class AeroDeskController(
                 val timeoutMs = if (wineBackend.wasLastLaunchFirstInit) 60_000L else 25_000L
                 if (!everMappedWindow && !warnedNoWindow && System.currentTimeMillis() - watchStartedMs >= timeoutMs) {
                     warnedNoWindow = true
+                    val isWow64WebStub = wineLines.any { it.contains("in experimental WoW64 mode", ignoreCase = true) } &&
+                        wineLines.any { it.contains("err:environ:init_peb", ignoreCase = true) }
                     val tailErr = wineLines
                         .lastOrNull {
                             it.contains("error", true) || it.contains("not owned", true) ||
                                 it.contains("failed", true) || it.contains("err:", true)
                         } ?: wineLines.lastOrNull()
                     val timeoutSec = timeoutMs / 1000L
-                    val msg = if (!tailErr.isNullOrBlank()) {
+                    val msg = if (isWow64WebStub) {
+                        "32-bit web installer timed out in WoW64 mode — use 64-bit offline installers or native AeroBrowser"
+                    } else if (!tailErr.isNullOrBlank()) {
                         "No Win32 window after ${timeoutSec}s: ${tailErr.take(90)} (check Diagnostics & Logs)"
                     } else {
                         "No Win32 window mapped after ${timeoutSec}s — check Settings -> Diagnostics & Logs"
@@ -2931,14 +3107,36 @@ class AeroDeskController(
         nativeX11Engine.sendMouseEvent(win.x + 12f, win.y + 12f, NativeX11Engine.BUTTON_LEFT, false)
     }
 
-    fun closeX11Window(winId: String) {
-        val provider = _uiState.value.privilegeSnapshot?.activeProvider ?: return
-        val packDir = packManager.getInstalledPackDir(appContext, WineBackend.PACK_ID) ?: return
-        if (provider.kind != PrivilegeKind.ROOT_SU) return
+    fun minimizeX11Overlay() {
+        _uiState.update { it.copy(win32Focused = false, x11ForceShowSurface = false) }
+    }
+
+    fun moveX11Window(winId: String, newX: Int, newY: Int) {
+        val sx = newX.coerceAtLeast(0)
+        val sy = newY.coerceAtLeast(0)
+        _uiState.update { s ->
+            s.copy(
+                x11Windows = s.x11Windows.map { w ->
+                    if (w.id == winId) w.copy(x = sx, y = sy) else w
+                }
+            )
+        }
+        val wineBackend = backends.filterIsInstance<WineBackend>().firstOrNull() ?: return
         scope.launch(Dispatchers.IO) {
-            val rootPath = runCatching { packDir.canonicalPath }.getOrNull() ?: return@launch
-            val cmd = "chroot '${rootPath.replace("'", "'\\''")}' /usr/bin/env -i DISPLAY=:0 xdotool windowclose '$winId' 2>/dev/null || true"
-            provider.exec(cmd, timeoutMs = 4_000L)
+            wineBackend.moveX11Window(winId, sx, sy)
+        }
+    }
+
+    fun closeX11Window(winId: String) {
+        val wineBackend = backends.filterIsInstance<WineBackend>().firstOrNull() ?: return
+        val wasLast = _uiState.value.x11Windows.size <= 1
+        scope.launch(Dispatchers.IO) {
+            wineBackend.closeX11Window(winId)
+            delay(850L)
+            val stillPresent = _uiState.value.x11Windows.any { it.id == winId }
+            if (wasLast && stillPresent) {
+                stopBackend("wine-desktop")
+            }
         }
     }
 
@@ -3154,13 +3352,14 @@ class AeroDeskController(
         if (entry.isDirectory || !entry.name.endsWith(".exe", ignoreCase = true)) return
         val loc = _uiState.value.explorerLocation
         val chrootPath = when (loc) {
+            ExplorerLocation.WINE_C_DRIVE -> "/root/.wine/drive_c/${entry.relativePath.trimStart('/')}"
             ExplorerLocation.PHONE_STORAGE -> "/mnt/phone/${entry.relativePath.trimStart('/')}"
             ExplorerLocation.Z_DRIVE, ExplorerLocation.HOME, ExplorerLocation.THIS_PC, ExplorerLocation.SAF_TREE -> null
             else -> "/workspace/${entry.relativePath.trimStart('/')}"
         }
         if (chrootPath == null) {
             _uiState.update {
-                it.copy(explorerStatusMessage = "Copy this .exe to Workspace (C:) or Phone Storage (D:) to run with Wine.")
+                it.copy(explorerStatusMessage = "Copy this .exe to Local Disk (C:), Workspace (W:), or Phone Storage (D:) to run with Wine.")
             }
             return
         }
@@ -3168,7 +3367,13 @@ class AeroDeskController(
     }
 
     private fun mapToWineChrootPath(raw: String): String? {
-        if (raw.startsWith("/workspace/") || raw.startsWith("/mnt/phone/")) return raw
+        if (raw.startsWith("/root/.wine/drive_c/") || raw.startsWith("/workspace/") || raw.startsWith("/mnt/phone/")) {
+            return raw
+        }
+        val winNorm = raw.trim().replace('\\', '/')
+        if (winNorm.length > 3 && winNorm[0].equals('C', ignoreCase = true) && winNorm[1] == ':' && winNorm[2] == '/') {
+            return "/root/.wine/drive_c/${winNorm.substring(3)}"
+        }
         val wsRoot = File(appContext.filesDir, "desktop-fs").canonicalPath
         val phoneRoot = runCatching { phoneStorage.phoneRootDir.canonicalPath }.getOrDefault("/storage/emulated/0")
         val canon = runCatching { File(raw).canonicalPath }.getOrDefault(raw)

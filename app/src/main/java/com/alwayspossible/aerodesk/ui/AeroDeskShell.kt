@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Minimize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,6 +35,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -173,6 +175,8 @@ fun AeroDeskShell(
                             },
                             onOpenWebApp = { wa -> controller.openWebApp(wa) },
                             onOpenWebAppInstaller = { controller.setWebAppInstallerOpen(true) },
+                            onLaunchWineApp = { app -> controller.launchWineApp(app) },
+                            onTogglePinWineApp = { app -> controller.togglePinWineApp(app) },
                             onOpenWorkspaceFolder = { rel -> controller.openWorkspaceFolderInExplorer(rel) },
                             onChangeIconSize = { sz ->
                                 controller.updatePersonalization { it.copy(desktopIconSize = sz) }
@@ -303,79 +307,120 @@ fun AeroDeskShell(
                                     }
                             )
 
-                            // Hybrid Style 2: Slim 28 dp Fluent dark glass title strip ONLY for undecorated Win32 windows.
-                            // Style 1 (decorated == true) renders zero extra AeroDesk frame/titlebar around the native window.
+                            // Rootless Win32 Window Chrome:
+                            // - decorated == true (standard Win32 windows/dialogs like 7-Zip): anchor sleek 28 dp Fluent dark glass titlebar
+                            //   + subtle 1 dp #3A4358 border framing the client area, with drag-to-move, minimize (—), and close (×).
+                            // - decorated == false (splash screens, borderless games): ZERO extra AeroDesk frame.
                             val density = LocalDensity.current
                             val palette = LocalAeroPalette.current
                             val stripHeightPx = with(density) { 28.dp.roundToPx() }
                             if (!suppressed) state.x11Windows
-                                .filter { !it.decorated }
+                                .filter { it.decorated }
                                 .forEach { xWin ->
-                                    val barW = with(density) { (xWin.width * scaleX).toInt().coerceAtLeast(120).toDp() }
-                                    val barY = ((xWin.y * scaleY).toInt() - stripHeightPx).coerceAtLeast(0)
-                                    val barX = (xWin.x * scaleX).toInt().coerceAtLeast(0)
-                                    Row(
+                                    var dragDxPx by remember(xWin.id, xWin.x) { mutableFloatStateOf(0f) }
+                                    var dragDyPx by remember(xWin.id, xWin.y) { mutableFloatStateOf(0f) }
+                                    val clientX = (xWin.x * scaleX).toInt().coerceAtLeast(0)
+                                    val clientY = (xWin.y * scaleY).toInt().coerceAtLeast(0)
+                                    val clientW = (xWin.width * scaleX).toInt().coerceAtLeast(120)
+                                    val clientH = (xWin.height * scaleY).toInt().coerceAtLeast(40)
+                                    val frameX = (clientX + dragDxPx.toInt() - 1).coerceAtLeast(0)
+                                    val frameY = (clientY - stripHeightPx + dragDyPx.toInt() - 1).coerceAtLeast(0)
+                                    val frameW = with(density) { (clientW + 2).toDp() }
+                                    val frameH = with(density) { (stripHeightPx + clientH + 2).toDp() }
+                                    val isFocusedWin = state.focusedX11WindowId == xWin.id
+                                    val frameShape = RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
+                                    Box(
                                         modifier = Modifier
-                                            .offset { IntOffset(barX, barY) }
-                                            .width(barW)
-                                            .height(28.dp)
-                                            .background(
-                                                color = Color(0xE61A1D26),
-                                                shape = RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp)
-                                            )
+                                            .offset { IntOffset(frameX, frameY) }
+                                            .width(frameW)
+                                            .height(frameH)
                                             .border(
                                                 width = 1.dp,
-                                                color = if (state.focusedX11WindowId == xWin.id) {
-                                                    palette.accent.copy(alpha = 0.7f)
+                                                color = if (isFocusedWin) {
+                                                    palette.accent.copy(alpha = 0.85f)
                                                 } else {
-                                                    Color(0xFF31374A)
+                                                    Color(0xFF3A4358)
                                                 },
-                                                shape = RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp)
+                                                shape = frameShape
                                             )
-                                            .pointerInput(xWin.id) {
-                                                detectDragGestures { change, dragAmount ->
-                                                    change.consume()
-                                                    controller.nativeX11Engine.sendMouseEvent(
-                                                        x = xWin.x + 20f + dragAmount.x,
-                                                        y = xWin.y + 8f + dragAmount.y,
-                                                        button = 1,
-                                                        down = true
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .fillMaxWidth()
+                                                .height(28.dp)
+                                                .background(
+                                                    color = Color(0xF01A1D26),
+                                                    shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)
+                                                )
+                                                .pointerInput(xWin.id, xWin.x, xWin.y, scaleX, scaleY) {
+                                                    detectDragGestures(
+                                                        onDragEnd = {
+                                                            val targetX = (xWin.x + (dragDxPx / scaleX).toInt()).coerceAtLeast(0)
+                                                            val targetY = (xWin.y + (dragDyPx / scaleY).toInt()).coerceAtLeast(0)
+                                                            dragDxPx = 0f
+                                                            dragDyPx = 0f
+                                                            if (targetX != xWin.x || targetY != xWin.y) {
+                                                                controller.moveX11Window(xWin.id, targetX, targetY)
+                                                            }
+                                                        },
+                                                        onDragCancel = {
+                                                            dragDxPx = 0f
+                                                            dragDyPx = 0f
+                                                        },
+                                                        onDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            dragDxPx += dragAmount.x
+                                                            dragDyPx += dragAmount.y
+                                                        }
                                                     )
-                                                    controller.nativeX11Engine.sendMouseEvent(
-                                                        x = xWin.x + 20f + dragAmount.x,
-                                                        y = xWin.y + 8f + dragAmount.y,
-                                                        button = 1,
-                                                        down = false
+                                                }
+                                                .clickable { controller.focusX11Window(xWin.id) }
+                                                .padding(start = 10.dp, end = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = xWin.title.ifBlank { "Windows App" },
+                                                color = Color(0xFFF3F4F6),
+                                                fontFamily = AeroSansFamily,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clickable { controller.minimizeX11Overlay() },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Minimize,
+                                                        contentDescription = "Minimize",
+                                                        tint = Color(0xFFD1D5DB),
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clickable { controller.closeX11Window(xWin.id) },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = "Close",
+                                                        tint = Color(0xFFD1D5DB),
+                                                        modifier = Modifier.size(13.dp)
                                                     )
                                                 }
                                             }
-                                            .clickable { controller.focusX11Window(xWin.id) }
-                                            .padding(start = 10.dp, end = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = xWin.title.ifBlank { "Windows App" },
-                                            color = Color(0xFFF3F4F6),
-                                            fontFamily = AeroSansFamily,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clickable { controller.closeX11Window(xWin.id) },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Close",
-                                                tint = Color(0xFFD1D5DB),
-                                                modifier = Modifier.size(13.dp)
-                                            )
                                         }
                                     }
                                 }
@@ -476,6 +521,9 @@ fun AeroDeskShell(
                         onOpenAndroidAppInfo = { pkg -> controller.openAndroidAppInfo(pkg) },
                         onTogglePinAndroidApp = { pkg -> controller.togglePinAndroidApp(pkg) },
                         onSetAndroidLaunchMode = { mode -> controller.setAndroidAppLaunchMode(mode) },
+                        onLaunchWineApp = { app -> controller.launchWineApp(app) },
+                        onTogglePinWineApp = { app -> controller.togglePinWineApp(app) },
+                        onRefreshWineApps = { controller.refreshWineApps() },
                         onLock = { controller.lockScreen() },
                         onRestartShell = { controller.restartShell() },
                         onExit = { controller.exitAeroDesk() },

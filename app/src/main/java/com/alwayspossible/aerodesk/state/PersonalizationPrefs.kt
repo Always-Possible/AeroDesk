@@ -5,6 +5,8 @@ package com.alwayspossible.aerodesk.state
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import com.alwayspossible.aerodesk.apps.InstalledWineApp
+import com.alwayspossible.aerodesk.apps.PinnedWineAppCodec
 import java.io.File
 import java.io.FileOutputStream
 
@@ -118,6 +120,7 @@ data class PersonalizationState(
     val iconPackMode: IconPackMode = IconPackMode.DEFAULT,
     val webApps: List<WebAppShortcut> = emptyList(),
     val pinnedAndroidPackages: Set<String> = emptySet(),
+    val pinnedWineApps: List<InstalledWineApp> = emptyList(),
     val androidAppLaunchMode: AndroidAppLaunchMode = AndroidAppLaunchMode.PC_FREEFORM,
     val maxEmbeddedWindows: Int = 0, // 0 = Unlimited (default)
     val embeddedTargetFps: Int = 30,
@@ -211,6 +214,7 @@ class PersonalizationPrefs(context: Context) {
             webApps = WebAppShortcutCodec.decode(prefs.getString(KEY_WEB_APPS, null)),
             pinnedAndroidPackages = prefs.getStringSet(KEY_PINNED_ANDROID_APPS, emptySet())
                 ?.toSet().orEmpty(),
+            pinnedWineApps = PinnedWineAppCodec.decode(prefs.getString(KEY_PINNED_WINE_APPS, null)),
             androidAppLaunchMode = enumOrDefault(
                 prefs.getString(KEY_ANDROID_LAUNCH_MODE, null),
                 AndroidAppLaunchMode.PC_FREEFORM
@@ -258,6 +262,7 @@ class PersonalizationPrefs(context: Context) {
             .putString(KEY_ICON_PACK, state.iconPackMode.name)
             .putString(KEY_WEB_APPS, WebAppShortcutCodec.encode(state.webApps))
             .putStringSet(KEY_PINNED_ANDROID_APPS, state.pinnedAndroidPackages)
+            .putString(KEY_PINNED_WINE_APPS, PinnedWineAppCodec.encode(state.pinnedWineApps))
             .putString(KEY_ANDROID_LAUNCH_MODE, state.androidAppLaunchMode.name)
             .putInt(KEY_MAX_EMBEDDED_WINDOWS, state.maxEmbeddedWindows)
             .putInt(KEY_EMBEDDED_TARGET_FPS, state.embeddedTargetFps)
@@ -327,6 +332,7 @@ class PersonalizationPrefs(context: Context) {
         private const val KEY_ICON_PACK = "icon_pack_mode"
         private const val KEY_WEB_APPS = "web_apps_json"
         private const val KEY_PINNED_ANDROID_APPS = "pinned_android_apps"
+        private const val KEY_PINNED_WINE_APPS = "pinned_wine_apps_json"
         private const val KEY_ANDROID_LAUNCH_MODE = "android_app_launch_mode"
         private const val KEY_MAX_EMBEDDED_WINDOWS = "max_embedded_windows"
         private const val KEY_EMBEDDED_TARGET_FPS = "embedded_target_fps"

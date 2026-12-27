@@ -660,6 +660,97 @@ class WineBackend(
         )
     }
 
+    suspend fun moveX11Window(winId: String, x: Int, y: Int): Boolean = withContext(Dispatchers.IO) {
+        val provider = providerResolver()
+        val packDir = activePackDir ?: packManager.getInstalledPackDir(context, PACK_ID) ?: return@withContext false
+        if (provider.kind != PrivilegeKind.ROOT_SU) return@withContext false
+        val rootPath = runCatching { packDir.canonicalPath }.getOrNull() ?: return@withContext false
+        val widInt = winId.trim().removePrefix("0x").removePrefix("0X").toLongOrNull(16) ?: return@withContext false
+        val widHex = "0x${widInt.toString(16)}"
+        val sx = x.coerceAtLeast(0)
+        val sy = y.coerceAtLeast(0)
+        val script = buildString {
+            appendLine("R='${shQuote(rootPath)}'")
+            appendLine("chroot \"\$R\" /usr/bin/env -i DISPLAY=:0 PATH=/usr/local/bin:/usr/bin:/bin sh -c '")
+            appendLine("  if command -v xdotool >/dev/null 2>&1; then xdotool windowmove $widHex $sx $sy && xdotool windowraise $widHex && exit 0; fi")
+            appendLine("  exec python3 - \"$widInt\" \"$sx\" \"$sy\" <<\"PY\"")
+            appendLine("import ctypes, sys")
+            appendLine("wid, x, y = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])")
+            appendLine("x11 = ctypes.CDLL(\"libX11.so.6\")")
+            appendLine("x11.XOpenDisplay.restype = ctypes.c_void_p")
+            appendLine("dpy = x11.XOpenDisplay(b\":0\")")
+            appendLine("if not dpy: sys.exit(1)")
+            appendLine("x11.XMoveWindow(ctypes.c_void_p(dpy), ctypes.c_ulong(wid), int(x), int(y))")
+            appendLine("x11.XRaiseWindow(ctypes.c_void_p(dpy), ctypes.c_ulong(wid))")
+            appendLine("x11.XFlush(ctypes.c_void_p(dpy))")
+            appendLine("x11.XCloseDisplay(ctypes.c_void_p(dpy))")
+            appendLine("PY'")
+        }
+        val res = runCatching { provider.exec(script, timeoutMs = 4_000L) }.getOrNull()
+        res?.exitCode == 0
+    }
+
+    suspend fun closeX11Window(winId: String): Boolean = withContext(Dispatchers.IO) {
+        val provider = providerResolver()
+        val packDir = activePackDir ?: packManager.getInstalledPackDir(context, PACK_ID) ?: return@withContext false
+        if (provider.kind != PrivilegeKind.ROOT_SU) return@withContext false
+        val rootPath = runCatching { packDir.canonicalPath }.getOrNull() ?: return@withContext false
+        val widInt = winId.trim().removePrefix("0x").removePrefix("0X").toLongOrNull(16) ?: return@withContext false
+        val widHex = "0x${widInt.toString(16)}"
+        val script = buildString {
+            appendLine("R='${shQuote(rootPath)}'")
+            appendLine("chroot \"\$R\" /usr/bin/env -i DISPLAY=:0 PATH=/usr/local/bin:/usr/bin:/bin sh -c '")
+            appendLine("  if command -v xdotool >/dev/null 2>&1; then xdotool windowclose $widHex && exit 0; fi")
+            appendLine("  exec python3 - \"$widInt\" <<\"PY\"")
+            appendLine("import ctypes, sys")
+            appendLine("wid = int(sys.argv[1])")
+            appendLine("class Data(ctypes.Union):")
+            appendLine("    _fields_ = [(\"b\", ctypes.c_char * 20), (\"s\", ctypes.c_short * 10), (\"l\", ctypes.c_long * 5)]")
+            appendLine("class XCM(ctypes.Structure):")
+            appendLine("    _fields_ = [(\"type\", ctypes.c_int), (\"serial\", ctypes.c_ulong), (\"send_event\", ctypes.c_int), (\"display\", ctypes.c_void_p), (\"window\", ctypes.c_ulong), (\"message_type\", ctypes.c_ulong), (\"format\", ctypes.c_int), (\"data\", Data)]")
+            appendLine("x11 = ctypes.CDLL(\"libX11.so.6\")")
+            appendLine("x11.XOpenDisplay.restype = ctypes.c_void_p")
+            appendLine("x11.XInternAtom.restype = ctypes.c_ulong")
+            appendLine("dpy = x11.XOpenDisplay(b\":0\")")
+            appendLine("if not dpy: sys.exit(1)")
+            appendLine("wm_proto = x11.XInternAtom(ctypes.c_void_p(dpy), b\"WM_PROTOCOLS\", 0)")
+            appendLine("wm_del = x11.XInternAtom(ctypes.c_void_p(dpy), b\"WM_DELETE_WINDOW\", 0)")
+            appendLine("ev = XCM()")
+            appendLine("ev.type = 33")
+            appendLine("ev.window = wid")
+            appendLine("ev.message_type = wm_proto")
+            appendLine("ev.format = 32")
+            appendLine("ev.data.l[0] = wm_del")
+            appendLine("ev.data.l[1] = 0")
+            appendLine("x11.XSendEvent(ctypes.c_void_p(dpy), ctypes.c_ulong(wid), 0, 0, ctypes.byref(ev))")
+            appendLine("x11.XFlush(ctypes.c_void_p(dpy))")
+            appendLine("x11.XCloseDisplay(ctypes.c_void_p(dpy))")
+            appendLine("PY'")
+        }
+        val res = runCatching { provider.exec(script, timeoutMs = 4_000L) }.getOrNull()
+        res?.exitCode == 0
+    }
+
+    suspend fun ensureDriveCReadable(): Boolean = withContext(Dispatchers.IO) {
+        val provider = providerResolver()
+        val packDir = activePackDir ?: packManager.getInstalledPackDir(context, PACK_ID) ?: return@withContext false
+        if (provider.kind != PrivilegeKind.ROOT_SU) return@withContext false
+        val rootPath = runCatching { packDir.canonicalPath }.getOrNull() ?: return@withContext false
+        val res = runCatching {
+            provider.exec(
+                "chmod 0755 '${shQuote(rootPath)}/root' '${shQuote(rootPath)}/root/.wine' '${shQuote(rootPath)}/root/.wine/drive_c' 2>/dev/null || true",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull()
+        res?.exitCode == 0
+    }
+
+    fun getDriveCDir(): File? {
+        val packDir = activePackDir ?: packManager.getInstalledPackDir(context, PACK_ID) ?: return null
+        val d = File(packDir, "root/.wine/drive_c")
+        return d.takeIf { it.exists() && it.isDirectory }
+    }
+
     fun readRecentLogs(): List<String> {
         val packDir = activePackDir ?: packManager.getInstalledPackDir(context, PACK_ID) ?: return emptyList()
         val f = File(packDir, WINE_LOG_FILE.trimStart('/'))

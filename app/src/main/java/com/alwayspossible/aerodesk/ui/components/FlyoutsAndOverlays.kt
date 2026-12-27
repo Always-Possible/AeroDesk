@@ -5,6 +5,7 @@ package com.alwayspossible.aerodesk.ui.components
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -81,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alwayspossible.aerodesk.BuildConfig
 import com.alwayspossible.aerodesk.apps.InstalledAndroidApp
+import com.alwayspossible.aerodesk.apps.InstalledWineApp
 import com.alwayspossible.aerodesk.state.AeroDeskUiState
 import com.alwayspossible.aerodesk.state.AndroidAppLaunchMode
 import com.alwayspossible.aerodesk.state.ExplorerLocation
@@ -125,6 +127,9 @@ fun StartMenuOverlay(
     onOpenAndroidAppInfo: (String) -> Unit,
     onTogglePinAndroidApp: (String) -> Unit,
     onSetAndroidLaunchMode: (AndroidAppLaunchMode) -> Unit,
+    onLaunchWineApp: (InstalledWineApp) -> Unit = {},
+    onTogglePinWineApp: (InstalledWineApp) -> Unit = {},
+    onRefreshWineApps: () -> Unit = {},
     onLock: () -> Unit,
     onRestartShell: () -> Unit,
     onExit: () -> Unit,
@@ -192,6 +197,16 @@ fun StartMenuOverlay(
             it.label.contains(query, ignoreCase = true) ||
                 it.packageName.contains(query, ignoreCase = true)
         }
+    }
+    val filteredWineApps = remember(query, state.wineApps) {
+        if (query.isEmpty()) state.wineApps else state.wineApps.filter {
+            it.name.contains(query, ignoreCase = true) ||
+                it.windowsPath.contains(query, ignoreCase = true) ||
+                it.chrootExePath.contains(query, ignoreCase = true)
+        }
+    }
+    val pinnedWineIds = remember(state.personalization.pinnedWineApps) {
+        state.personalization.pinnedWineApps.map { it.chrootExePath.lowercase() }.toSet()
     }
     val pinnedAndroidApps = remember(state.androidApps, state.personalization.pinnedAndroidPackages) {
         val pinned = state.personalization.pinnedAndroidPackages
@@ -282,17 +297,17 @@ fun StartMenuOverlay(
                 }
             }
 
-            // Strict Separation Tabs: Windows Shell | Android Apps
+            // Strict Separation Tabs: Windows Shell | Windows Apps | Android Apps
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 StartMenuTab.entries.forEach { tab ->
                     val active = state.startMenuTab == tab
-                    val label = if (tab == StartMenuTab.ANDROID_APPS) {
-                        "${tab.label} (${state.androidApps.size})"
-                    } else {
-                        tab.label
+                    val label = when (tab) {
+                        StartMenuTab.ANDROID_APPS -> "${tab.label} (${state.androidApps.size})"
+                        StartMenuTab.WINDOWS_APPS -> "${tab.label} (${state.wineApps.size})"
+                        StartMenuTab.WINDOWS_SHELL -> tab.label
                     }
                     Surface(
                         modifier = Modifier
@@ -348,6 +363,23 @@ fun StartMenuOverlay(
                         }
                     }
 
+                    if (filteredWineApps.isNotEmpty()) {
+                        Text(
+                            text = "Installed Windows Apps",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        filteredWineApps.take(16).forEach { app ->
+                            WineAppListRow(
+                                app = app,
+                                isPinnedToDesktop = app.chrootExePath.lowercase() in pinnedWineIds,
+                                onLaunch = { onLaunchWineApp(app) },
+                                onTogglePin = { onTogglePinWineApp(app) }
+                            )
+                        }
+                    }
+
                     if (filteredAndroidApps.isNotEmpty()) {
                         Text(
                             text = "Android Apps",
@@ -367,8 +399,63 @@ fun StartMenuOverlay(
                         }
                     }
 
-                    if (filteredApps.isEmpty() && filteredFolders.isEmpty() && filteredAndroidApps.isEmpty()) {
+                    if (filteredApps.isEmpty() && filteredFolders.isEmpty() && filteredWineApps.isEmpty() && filteredAndroidApps.isEmpty()) {
                         Text("No matching results.", color = palette.textSecondary, fontSize = 12.sp)
+                    }
+                }
+            } else if (state.startMenuTab == StartMenuTab.WINDOWS_APPS) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Installed in Wine Local Disk (C:)",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp
+                    )
+                    TextButton(onClick = onRefreshWineApps) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh",
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(" Refresh", fontSize = 11.sp)
+                    }
+                }
+                if (state.wineAppsLoading) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(200.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Scanning C:\\Program Files & Start Menu...", color = palette.textSecondary, fontSize = 12.sp)
+                    }
+                } else if (filteredWineApps.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(200.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("No installed Windows apps indexed yet.", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text("Install a 64-bit .exe via Wine or tap Refresh.", color = palette.textSecondary, fontSize = 11.sp)
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        filteredWineApps.forEach { app ->
+                            WineAppListRow(
+                                app = app,
+                                isPinnedToDesktop = app.chrootExePath.lowercase() in pinnedWineIds,
+                                onLaunch = { onLaunchWineApp(app) },
+                                onTogglePin = { onTogglePinWineApp(app) }
+                            )
+                        }
                     }
                 }
             } else if (state.startMenuTab == StartMenuTab.ANDROID_APPS) {
@@ -859,6 +946,96 @@ private fun AndroidAppListRow(
                 FluentMenuRow("Open") { menuOpen = false; onLaunch() }
                 FluentMenuRow("App info") { menuOpen = false; onAppInfo() }
                 FluentMenuRow(if (isPinned) "Unpin from Start" else "Pin to Start") { menuOpen = false; onTogglePin() }
+                FluentMenuDivider()
+                FluentMenuRow("Close") { menuOpen = false }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun WineAppListRow(
+    app: InstalledWineApp,
+    isPinnedToDesktop: Boolean,
+    onLaunch: () -> Unit,
+    onTogglePin: () -> Unit
+) {
+    val palette = LocalAeroPalette.current
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(palette.cardBg)
+                .border(1.dp, palette.border, RoundedCornerShape(6.dp))
+                .pointerInput(app.id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                menuOpen = true
+                            }
+                        }
+                    }
+                }
+                .combinedClickable(
+                    onClick = onLaunch,
+                    onLongClick = { menuOpen = true }
+                )
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AeroGlyphIcon(
+                glyph = DesktopGlyph.WINE_APP,
+                size = 20.dp,
+                accent = Color(0xFF7C3AED)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = app.name,
+                    color = palette.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = app.windowsPath,
+                    color = palette.textSecondary,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = Color(0xFF7C3AED).copy(alpha = 0.16f)
+            ) {
+                Text(
+                    text = if (isPinnedToDesktop) "Win · Pinned" else "Windows",
+                    color = Color(0xFFA78BFA),
+                    fontSize = 9.sp,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                )
+            }
+        }
+
+        if (menuOpen) {
+            FluentMenuPanel(
+                width = 164.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .zIndex(20f)
+            ) {
+                FluentMenuRow("Open") { menuOpen = false; onLaunch() }
+                FluentMenuRow(if (isPinnedToDesktop) "Unpin from Desktop" else "Pin to Desktop") {
+                    menuOpen = false
+                    onTogglePin()
+                }
                 FluentMenuDivider()
                 FluentMenuRow("Close") { menuOpen = false }
             }

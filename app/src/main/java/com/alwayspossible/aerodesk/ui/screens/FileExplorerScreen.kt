@@ -514,6 +514,14 @@ fun FileExplorerScreen(
                                 color = palette.textSecondary,
                                 fontSize = 11.sp
                             )
+                        } else if (state.explorerLocation == ExplorerLocation.WINE_C_DRIVE &&
+                            state.wineCRelPath.isNotEmpty()
+                        ) {
+                            Text(
+                                text = "› ${state.wineCRelPath.replace('/', '›')}",
+                                color = palette.textSecondary,
+                                fontSize = 11.sp
+                            )
                         } else {
                             val sub = state.explorerRelPath.substringAfter('/', "")
                             if (state.explorerLocation.relPath != null &&
@@ -597,7 +605,7 @@ fun FileExplorerScreen(
                                 ExplorerLocation.HOME -> Icons.Rounded.Home
                                 ExplorerLocation.THIS_PC -> Icons.Rounded.Computer
                                 ExplorerLocation.RECYCLE_BIN -> Icons.Rounded.Delete
-                                ExplorerLocation.Z_DRIVE -> Icons.Rounded.Storage
+                                ExplorerLocation.WINE_C_DRIVE, ExplorerLocation.Z_DRIVE -> Icons.Rounded.Storage
                                 else -> Icons.Rounded.FolderOpen
                             },
                             contentDescription = null,
@@ -791,7 +799,13 @@ private fun ThisPcView(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             DriveCard(
-                title = "Local Workspace (C:)",
+                title = "Local Disk (C:)",
+                subtitle = if (controller.isWinePackInstalled()) "Wine prefix · Program Files" else "Install Wine pack to browse",
+                ratio = 0.22f,
+                onClick = { controller.navigateExplorer(ExplorerLocation.WINE_C_DRIVE) }
+            )
+            DriveCard(
+                title = "Workspace (W:)",
                 subtitle = "${controller.formatBytes(workspaceUsed)} used in app sandbox",
                 ratio = workspaceRatio,
                 onClick = { controller.navigateExplorer(ExplorerLocation.DESKTOP) }

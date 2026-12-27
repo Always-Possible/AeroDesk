@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alwayspossible.aerodesk.apps.InstalledWineApp
 import com.alwayspossible.aerodesk.state.DesktopIconSize
 import com.alwayspossible.aerodesk.state.DesktopSortMode
 import com.alwayspossible.aerodesk.state.ExplorerLocation
@@ -85,6 +86,8 @@ fun DesktopSurface(
     onOpenWindow: (WindowKind, ExplorerLocation?, SettingsCategory?) -> Unit,
     onOpenWebApp: (WebAppShortcut) -> Unit,
     onOpenWebAppInstaller: () -> Unit,
+    onLaunchWineApp: (InstalledWineApp) -> Unit = {},
+    onTogglePinWineApp: (InstalledWineApp) -> Unit = {},
     onOpenWorkspaceFolder: (String) -> Unit,
     onChangeIconSize: (DesktopIconSize) -> Unit,
     onToggleShowIcons: (Boolean) -> Unit,
@@ -253,6 +256,48 @@ fun DesktopSurface(
                         onDoubleTap = { onOpenWebApp(webApp) },
                         onLongPress = { onSelect(waId) }
                     )
+                }
+
+                personalization.pinnedWineApps.forEach { wineApp ->
+                    val winId = "wine:${wineApp.id}"
+                    var wineMenuOpen by remember { mutableStateOf(false) }
+                    Box {
+                        DesktopIconCell(
+                            label = wineApp.name,
+                            glyph = DesktopGlyph.WINE_APP,
+                            iconSize = personalization.desktopIconSize,
+                            selected = selectedId == winId,
+                            singleTapOpen = personalization.singleTapOpen,
+                            accent = Color(0xFF7C3AED),
+                            onTap = {
+                                if (personalization.singleTapOpen) {
+                                    onLaunchWineApp(wineApp)
+                                } else {
+                                    onSelect(winId)
+                                }
+                            },
+                            onDoubleTap = { onLaunchWineApp(wineApp) },
+                            onLongPress = {
+                                onSelect(winId)
+                                wineMenuOpen = true
+                            }
+                        )
+                        if (wineMenuOpen) {
+                            FluentMenuPanel(
+                                width = 156.dp,
+                                modifier = Modifier.padding(top = 18.dp, start = 20.dp)
+                            ) {
+                                FluentMenuRow("Open") {
+                                    wineMenuOpen = false
+                                    onLaunchWineApp(wineApp)
+                                }
+                                FluentMenuRow("Unpin from Desktop") {
+                                    wineMenuOpen = false
+                                    onTogglePinWineApp(wineApp)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 desktopFolders.forEach { entry ->
