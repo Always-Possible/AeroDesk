@@ -78,7 +78,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: x11-engine/src/main/jniLibs/arm64-v8a/libXlorie.so
-          key: xlorie-arm64-v8a-608e1825e1a76fe55f82ae3cedd53266a1a03d44-v5
+          key: xlorie-arm64-v8a-608e1825e1a76fe55f82ae3cedd53266a1a03d44-v6
 
       - name: Build native ARM64 libXlorie.so (on cache miss)
         if: steps.xlorie_cache.outputs.cache-hit != 'true'
@@ -128,10 +128,13 @@ jobs:
               "}\n\n"
               "extern \"C\" void aero_signal_ipc_ready(void) {\n"
               "    pthread_mutex_lock(&g_aero_ready_lock);\n"
+              "    int first = (g_aero_ipc_ready == 0);\n"
               "    g_aero_ipc_ready = 1;\n"
               "    pthread_cond_broadcast(&g_aero_ready_cond);\n"
               "    pthread_mutex_unlock(&g_aero_ready_lock);\n"
-              "    aero_xlorie_log(\"[c-lorie] server_ready (lorieScreenInit complete)\");\n"
+              "    if (first) {\n"
+              "        aero_xlorie_log(\"[c-lorie] server_ready (lorieScreenInit complete)\");\n"
+              "    }\n"
               "}\n\n"
               "bool lorieStartServer(int serverArgc, char** serverArgv, JavaVM* javaVm, const lorieServerHost* serverHost) {\n"
               "    pthread_t t;\n"

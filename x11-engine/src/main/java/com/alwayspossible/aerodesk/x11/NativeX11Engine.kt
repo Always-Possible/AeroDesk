@@ -406,7 +406,8 @@ class NativeX11Engine(
 
                 // Must run on Looper thread for AChoreographer_getInstance()!
                 // Upstream lorieStartServer spawns its own pthread for dix_main() and returns promptly.
-                val ok = entry.start(arrayOf(":0", "-ac", "-nolisten", "tcp"))
+                // -noreset prevents Xorg from tearing down and resetting lorieScreenInit when clients disconnect.
+                val ok = entry.start(arrayOf(":0", "-ac", "-noreset", "-nolisten", "tcp"))
                 if (ok) {
                     globalServerStarted.set(true)
                     startOk.set(true)

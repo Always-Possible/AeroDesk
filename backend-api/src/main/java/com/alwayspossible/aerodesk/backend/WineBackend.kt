@@ -12,6 +12,8 @@ import com.alwayspossible.aerodesk.privilege.PrivilegeProvider
 import com.alwayspossible.aerodesk.privilege.StandardProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -46,6 +48,7 @@ class WineBackend(
         "Rootless x86_64 Wine 10.0 WoW64 + Box64 v0.4.4 + DXVK v3.2.1 + Turnip Vulkan rendering directly onto AeroDesk's native X11 surface (DISPLAY=:0)."
 
     private val packManager = PackManager()
+    private val launchMutex = Mutex()
     private val running = AtomicBoolean(false)
     private val stopInFlight = AtomicBoolean(false)
     @Volatile
@@ -180,26 +183,36 @@ class WineBackend(
         command: String?,
         onOutput: (String) -> Unit
     ): BackendLaunchResult = withContext(Dispatchers.IO) {
+        launchMutex.withLock {
+            launchLocked(profile, command, onOutput)
+        }
+    }
+
+    private suspend fun launchLocked(
+        profile: DeviceProfile,
+        command: String?,
+        onOutput: (String) -> Unit
+    ): BackendLaunchResult {
         val targetPackId = resolveTargetPackId(profile)
         val packDir = packManager.getInstalledPackDir(context, targetPackId)
         if (packDir == null) {
             val msg = "Wine pack '$PACK_ID' is not installed. Download packs-v0.2.1 in Apps & Runtimes first."
             onOutput("[wine-x11] $msg")
-            return@withContext BackendLaunchResult(launched = false, message = msg)
+            return BackendLaunchResult(launched = false, message = msg)
         }
 
         val entryScript = File(packDir, "opt/aerodesk/start-wine.sh")
         if (!entryScript.exists() || !entryScript.isFile) {
             val msg = "Pack '$targetPackId' is missing /opt/aerodesk/start-wine.sh. Update to packs-v0.2.1 in Apps & Runtimes."
             onOutput("[wine-x11] $msg")
-            return@withContext BackendLaunchResult(launched = false, message = msg)
+            return BackendLaunchResult(launched = false, message = msg)
         }
 
         val provider = providerResolver()
         if (provider.kind != PrivilegeKind.ROOT_SU) {
             val msg = "ROOT_SU is currently required for chroot Wine launch."
             onOutput("[wine-x11] $msg")
-            return@withContext BackendLaunchResult(launched = false, message = msg)
+            return BackendLaunchResult(launched = false, message = msg)
         }
 
         // Start native X11 server (libXlorie.so) on DISPLAY=:0 before mounting X11 socket
@@ -208,11 +221,11 @@ class WineBackend(
         if (!x11Started) {
             val msg = "Native X11 socket X0 is not ready. Check Settings -> Diagnostics & Logs (X11 Engine tab)."
             onOutput("[wine-x11] ERROR: $msg")
-            return@withContext BackendLaunchResult(launched = false, message = msg)
+            return BackendLaunchResult(launched = false, message = msg)
         }
 
         val endpoint = displayTransport.endpoint() as? WineDisplayEndpoint.NativeX11Socket
-            ?: return@withContext BackendLaunchResult(
+            ?: return BackendLaunchResult(
                 launched = false,
                 message = "Unsupported Wine display endpoint."
             )
@@ -268,7 +281,7 @@ class WineBackend(
             val err = (mountRes.stderr.ifBlank { mountRes.stdout }).ifBlank { "mount failed (exit ${mountRes.exitCode})" }
             onOutput("[wine-x11] Mount error: $err")
             safeUnmountAll(provider, packDir, onOutput)
-            return@withContext BackendLaunchResult(launched = false, message = "Mount failed: $err")
+            return BackendLaunchResult(launched = false, message = "Mount failed: $err")
         }
         onOutput("[wine-x11] Verified /tmp/.X11-unix/X0 socket and /workspace bind mount.")
 
@@ -304,36 +317,26 @@ class WineBackend(
             timeoutMs = 4_000L
         )
 
-        // 2b. Clean stale watcher logs/state and start strictly ONE verified watcher (after synchronous sweep above)
-        val myPidForWatch = android.os.Process.myPid()
+        // 2b. Clean stale watcher logs/state and spawn strictly ONE detached watcher (all 3 FDs redirected!)
         val startWatchScript = buildString {
-            appendLine("set -e")
             appendLine("R='${shQuote(rootPath)}'")
-            appendLine("SELF='$myPidForWatch'")
-            appendLine("for p in /proc/[0-9]*; do")
-            appendLine("  pid=\"\${p#/proc/}\"")
-            appendLine("  if [ \"\$pid\" = \"\$SELF\" ] || [ \"\$pid\" = \"\$\$\" ] || [ \"\$pid\" = \"\$PPID\" ]; then continue; fi")
-            appendLine("  exe=\$(readlink \"\$p/exe\" 2>/dev/null || true)")
-            appendLine("  case \"\$exe\" in *python*)")
-            appendLine("    cmd=\$(tr '\\0' ' ' < \"\$p/cmdline\" 2>/dev/null || true)")
-            appendLine("    case \"\$cmd\" in *x11-window-watch*) kill -KILL \"\$pid\" 2>/dev/null || true ;; esac ;;")
-            appendLine("  esac")
-            appendLine("done")
+            appendLine("WP_FILE=\"\$R$WATCH_PID_FILE\"")
+            appendLine("if [ -f \"\$WP_FILE\" ]; then")
+            appendLine("  OLD_WP=\$(cat \"\$WP_FILE\" 2>/dev/null || true)")
+            appendLine("  case \"\$OLD_WP\" in ''|*[!0-9]*) ;; *) kill -KILL \"\$OLD_WP\" 2>/dev/null || true ;; esac")
+            appendLine("  rm -f \"\$WP_FILE\"")
+            appendLine("fi")
             appendLine("rm -f \"\$R$WATCH_LOG_FILE\" \"\$R/tmp/aerodesk-x11-windows.json\" \"\$R/tmp/aerodesk-x11-windows.json.tmp\" \"\$R/tmp/.X11-unix/aerodesk-x11-windows.json\" \"\$R/tmp/.X11-unix/aerodesk-x11-windows.json.tmp\"")
             appendLine(": > \"\$R$WATCH_LOG_FILE\"")
             appendLine("chmod 0644 \"\$R$WATCH_LOG_FILE\" 2>/dev/null || true")
-            appendLine("setsid chroot \"\$R\" /usr/bin/env -i DISPLAY=:0 PATH=/usr/local/bin:/usr/bin:/bin /usr/bin/python3 -u /opt/aerodesk/x11-window-watch.py >> \"\$R$WATCH_LOG_FILE\" 2>&1 < /dev/null &")
+            appendLine("chroot \"\$R\" /usr/bin/env -i DISPLAY=:0 PATH=/usr/local/bin:/usr/bin:/bin /usr/bin/python3 -u /opt/aerodesk/x11-window-watch.py </dev/null >>\"\$R$WATCH_LOG_FILE\" 2>&1 &")
             appendLine("WP=\$!")
-            appendLine("sleep 0.2 2>/dev/null || sleep 1")
-            appendLine("if kill -0 \"\$WP\" 2>/dev/null; then")
-            appendLine("  echo \"[x11] Window watcher verified alive pid=\$WP\"")
-            appendLine("else")
-            appendLine("  echo \"[x11] Window watcher EXITED early (pid=\$WP)\"")
-            appendLine("  tail -n 8 \"\$R$WATCH_LOG_FILE\" 2>/dev/null || true")
-            appendLine("fi")
+            appendLine("echo \"\$WP\" > \"\$WP_FILE\"")
+            appendLine("echo \"WP:\$WP\"")
         }
-        val watchRes = provider.exec(startWatchScript, timeoutMs = 6_000L)
-        onOutput(watchRes.stdout.trim().ifBlank { "[x11] Window watcher launch returned empty output" })
+        val watchRes = provider.exec(startWatchScript, timeoutMs = 5_000L)
+        val watchLine = watchRes.stdout.lineSequence().firstOrNull { it.startsWith("WP:") }?.trim()
+        onOutput(if (!watchLine.isNullOrBlank()) "[x11] Window watcher started ($watchLine)" else "[x11] Window watcher launch exit=${watchRes.exitCode}")
 
         // 3. Strict Wine 10.0 prefix check: also catch broken dosdevices/z: -> /workspace from older builds!
         val checkPrefixScript = buildString {
@@ -385,7 +388,7 @@ class WineBackend(
             if (initRes.exitCode != 0) {
                 val err = (initRes.stderr.ifBlank { initRes.stdout }).ifBlank { "wineboot --init failed (exit ${initRes.exitCode})" }
                 onOutput("[wine-x11] ERROR: Prefix init failed: $err")
-                return@withContext BackendLaunchResult(launched = false, message = "Wine prefix init failed: $err")
+                return BackendLaunchResult(launched = false, message = "Wine prefix init failed: $err")
             }
             onOutput("[wine-x11] Wine 10.0 prefix initialized cleanly (drive_c/windows & dosdevices/c: verified).")
         }
@@ -412,8 +415,19 @@ class WineBackend(
         val zRes = provider.exec(postPrefixScript, timeoutMs = 15_000L)
         onOutput("[wine-x11] Drive map verified: ${zRes.stdout.trim()} (D:=/mnt/phone, W:=/workspace)")
 
-        // 5. Launch Wine target directly inside sanitized env -i chroot
-        val targetCmd = if (targetExe != null) "/usr/local/bin/wine '${shQuote(targetExe)}'" else "/usr/local/bin/wine winecfg"
+        // 5. Write exact target executable path to aerodesk-target-exe (zero shell word-splitting on spaces/parentheses!)
+        val targetExeFile = File(hostX11Dir, TARGET_EXE_NAME)
+        runCatching {
+            if (targetExe != null) {
+                targetExeFile.parentFile?.mkdirs()
+                targetExeFile.writeText(targetExe + "\n", Charsets.UTF_8)
+                runCatching { android.system.Os.chmod(targetExeFile.absolutePath, 0x1A4 /* 0644 */) }
+            } else if (targetExeFile.exists()) {
+                targetExeFile.delete()
+            }
+        }
+
+        // Launch Wine via refreshed /opt/aerodesk/start-wine.sh (reads aerodesk-target-exe verbatim, cd's to exe dir)
         onOutput("[wine-x11] Launching ${targetExe ?: "winecfg"} on native X11 (:0)...")
         val runScript = buildString {
             appendLine("set -e")
@@ -424,37 +438,61 @@ class WineBackend(
             }
             appendLine("touch \"\$R$WINE_LOG_FILE\"")
             appendLine("chmod 0644 \"\$R$WINE_LOG_FILE\" 2>/dev/null || true")
-            appendLine(
-                "chroot \"\$R\" /usr/bin/env -i " +
-                    "HOME=/root " +
-                    "WINEPREFIX=/root/.wine " +
-                    "XDG_RUNTIME_DIR=/tmp/runtime-root " +
-                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin " +
-                    "TERM=xterm-256color " +
-                    "DISPLAY=:0 " +
-                    "WINEARCH=win64 " +
-                    "WINEDLLOVERRIDES=mscoree,mshtml= " +
-                    "WINEESYNC=0 " +
-                    "WINEFSYNC=0 " +
-                    "BOX64_DYNAREC=1 " +
-                    "BOX64_LOG=1 " +
-                    "WINEDEBUG=err+all,fixme-all " +
-                    "VK_ICD_FILENAMES=$TURNIP_ICD_PATH " +
-                    "AERODESK_RAM_CAP_MB=${profile.ramCapMb} " +
-                    "sh -c 'nohup $targetCmd >> $WINE_LOG_FILE 2>&1 < /dev/null & echo \$! > $PID_FILE'"
-            )
+            if (targetExe != null) {
+                appendLine("chmod 0644 \"\$R/tmp/.X11-unix/$TARGET_EXE_NAME\" 2>/dev/null || true")
+                appendLine(
+                    "chroot \"\$R\" /usr/bin/env -i " +
+                        "HOME=/root " +
+                        "WINEPREFIX=/root/.wine " +
+                        "XDG_RUNTIME_DIR=/tmp/runtime-root " +
+                        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin " +
+                        "TERM=xterm-256color " +
+                        "DISPLAY=:0 " +
+                        "WINEARCH=win64 " +
+                        "WINEDLLOVERRIDES=mscoree,mshtml= " +
+                        "WINEESYNC=0 " +
+                        "WINEFSYNC=0 " +
+                        "BOX64_DYNAREC=1 " +
+                        "BOX64_LOG=1 " +
+                        "WINEDEBUG=err+all,fixme-all " +
+                        "VK_ICD_FILENAMES=$TURNIP_ICD_PATH " +
+                        "AERODESK_RAM_CAP_MB=${profile.ramCapMb} " +
+                        "/opt/aerodesk/start-wine.sh '${shQuote(targetExe)}' </dev/null >>\"\$R$WINE_LOG_FILE\" 2>&1 &"
+                )
+            } else {
+                appendLine(
+                    "chroot \"\$R\" /usr/bin/env -i " +
+                        "HOME=/root " +
+                        "WINEPREFIX=/root/.wine " +
+                        "XDG_RUNTIME_DIR=/tmp/runtime-root " +
+                        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin " +
+                        "TERM=xterm-256color " +
+                        "DISPLAY=:0 " +
+                        "WINEARCH=win64 " +
+                        "WINEDLLOVERRIDES=mscoree,mshtml= " +
+                        "WINEESYNC=0 " +
+                        "WINEFSYNC=0 " +
+                        "BOX64_DYNAREC=1 " +
+                        "BOX64_LOG=1 " +
+                        "WINEDEBUG=err+all,fixme-all " +
+                        "VK_ICD_FILENAMES=$TURNIP_ICD_PATH " +
+                        "AERODESK_RAM_CAP_MB=${profile.ramCapMb} " +
+                        "/opt/aerodesk/start-wine.sh </dev/null >>\"\$R$WINE_LOG_FILE\" 2>&1 &"
+                )
+            }
+            appendLine("echo \$! > \"\$R$PID_FILE\"")
         }
 
         val startRes = provider.exec(runScript, timeoutMs = 12_000L)
         if (startRes.exitCode != 0) {
             val err = startRes.stderr.ifBlank { "chroot exec failed (exit ${startRes.exitCode})" }
             onOutput("[wine-x11] Launch error: $err")
-            streamTailLogs(packDir, onOutput)
-            return@withContext BackendLaunchResult(launched = false, message = "Start failed: $err")
+            emitCompactErrorSummary(packDir, onOutput)
+            return BackendLaunchResult(launched = false, message = "Start failed: $err")
         }
 
         running.set(true)
-        // Brief startup poll (up to 6s) to stream initial Box64/Wine lines and catch immediate failures
+        // Brief startup poll (up to 6s) to catch immediate failures without spamming full Box64 banner
         val hostLogFile = File(packDir, WINE_LOG_FILE.trimStart('/'))
         var emitted = 0
         for (i in 1..6) {
@@ -462,13 +500,21 @@ class WineBackend(
             if (hostLogFile.exists()) {
                 val lines = runCatching { hostLogFile.readLines() }.getOrDefault(emptyList())
                 if (lines.size > emitted) {
-                    lines.drop(emitted).takeLast(8).forEach { onOutput("[wine] $it") }
+                    val fresh = lines.drop(emitted)
+                    val interesting = fresh.filter {
+                        it.contains("wine:", true) || it.contains("err:", true) ||
+                            it.contains("ERROR", true) || it.contains("failed", true) ||
+                            it.contains("[wine-x11]", true) || it.contains("starting", true)
+                    }
+                    (if (interesting.isNotEmpty()) interesting else fresh).takeLast(6).forEach {
+                        onOutput("[wine] $it")
+                    }
                     emitted = lines.size
                 }
             }
         }
 
-        return@withContext BackendLaunchResult(
+        return BackendLaunchResult(
             launched = true,
             message = if (targetExe != null) {
                 "Launched ${targetExe.substringAfterLast('/')} on native X11 (:0)"
@@ -484,14 +530,16 @@ class WineBackend(
             return@withContext true
         }
         try {
-            running.set(false)
-            val packDir = activePackDir ?: packManager.getInstalledPackDir(context, PACK_ID)
-            val provider = providerResolver()
-            if (packDir != null && provider.kind == PrivilegeKind.ROOT_SU) {
-                stopAndUnmountRootfs(packDir) { }
+            launchMutex.withLock {
+                running.set(false)
+                val packDir = activePackDir ?: packManager.getInstalledPackDir(context, PACK_ID)
+                val provider = providerResolver()
+                if (packDir != null && provider.kind == PrivilegeKind.ROOT_SU) {
+                    stopAndUnmountRootfs(packDir) { }
+                }
+                activePackDir = null
+                true
             }
-            activePackDir = null
-            true
         } finally {
             stopInFlight.set(false)
         }
@@ -506,37 +554,35 @@ class WineBackend(
         val sweepScript = buildString {
             appendLine("R='${shQuote(rootPath)}'")
             appendLine("SELF='$myPid'")
-            appendLine("kill_targets() {")
-            appendLine("  SIG=\"\$1\"")
-            appendLine("  for p in /proc/[0-9]*; do")
-            appendLine("    pid=\"\${p#/proc/}\"")
-            appendLine("    if [ \"\$pid\" = \"\$SELF\" ] || [ \"\$pid\" = \"\$\$\" ] || [ \"\$pid\" = \"\$PPID\" ]; then continue; fi")
-            appendLine("    exe=\$(readlink \"\$p/exe\" 2>/dev/null || true)")
-            appendLine("    case \"\$exe\" in /system/bin/sh|/bin/sh|/system/bin/su|/sbin/su|*/magisk*|*/ksu*) continue ;; esac")
-            appendLine("    rt=\$(readlink \"\$p/root\" 2>/dev/null || true)")
-            appendLine("    if [ \"\$rt\" = \"\$R\" ]; then kill -\$SIG \"\$pid\" 2>/dev/null || true; continue; fi")
-            appendLine("    case \"\$exe\" in")
-            appendLine("      *'(deleted)'*)")
-            appendLine("        case \"\$exe\" in")
-            appendLine("          *wine*|*box64*|*openbox*|*bash*|*runtime-packs*) kill -\$SIG \"\$pid\" 2>/dev/null || true; continue ;;")
-            appendLine("        esac ;;")
-            appendLine("    esac")
-            appendLine("    case \"\$exe\" in")
-            appendLine("      *python*)")
-            appendLine("        cmd=\$(tr '\\0' ' ' < \"\$p/cmdline\" 2>/dev/null || true)")
-            appendLine("        case \"\$cmd\" in *x11-window-watch*) kill -\$SIG \"\$pid\" 2>/dev/null || true ;; esac ;;")
-            appendLine("      *openbox*)")
-            appendLine("        case \"\$rt\" in *runtime-packs*) kill -\$SIG \"\$pid\" 2>/dev/null || true ;; esac ;;")
-            appendLine("    esac")
-            appendLine("  done")
-            appendLine("}")
-            appendLine("kill_targets TERM")
-            appendLine("sleep 0.4 2>/dev/null || sleep 1")
-            appendLine("kill_targets KILL")
+            appendLine("WP_FILE=\"\$R$WATCH_PID_FILE\"")
+            appendLine("if [ -f \"\$WP_FILE\" ]; then")
+            appendLine("  WP=\$(cat \"\$WP_FILE\" 2>/dev/null || true)")
+            appendLine("  case \"\$WP\" in ''|*[!0-9]*) ;; *) kill -KILL \"\$WP\" 2>/dev/null || true ;; esac")
+            appendLine("  rm -f \"\$WP_FILE\"")
+            appendLine("fi")
+            appendLine("PIDS=\"\"")
+            appendLine("for p in /proc/[0-9]*; do")
+            appendLine("  pid=\"\${p#/proc/}\"")
+            appendLine("  if [ \"\$pid\" = \"\$SELF\" ] || [ \"\$pid\" = \"\$\$\" ] || [ \"\$pid\" = \"\$PPID\" ]; then continue; fi")
+            appendLine("  rt=\$(readlink \"\$p/root\" 2>/dev/null || true)")
+            appendLine("  if [ \"\$rt\" = \"\$R\" ]; then PIDS=\"\$PIDS \$pid\"; continue; fi")
+            appendLine("  c=\$(cat \"\$p/comm\" 2>/dev/null || true)")
+            appendLine("  case \"\$c\" in")
+            appendLine("    box64|wine|wine64|wineserver|wineserver64|openbox)")
+            appendLine("      exe=\$(readlink \"\$p/exe\" 2>/dev/null || true)")
+            appendLine("      case \"\$exe\" in *'(deleted)'*|*runtime-packs*) PIDS=\"\$PIDS \$pid\" ;; esac ;;")
+            appendLine("  esac")
+            appendLine("done")
+            appendLine("if [ -n \"\$PIDS\" ]; then")
+            appendLine("  for id in \$PIDS; do kill -TERM \"\$id\" 2>/dev/null || true; done")
+            appendLine("  sleep 0.3 2>/dev/null || true")
+            appendLine("  for id in \$PIDS; do kill -KILL \"\$id\" 2>/dev/null || true; done")
+            appendLine("fi")
+            appendLine("exit 0")
         }
-        val res = runCatching { provider.exec(sweepScript, timeoutMs = 8_000L) }.getOrNull()
+        val res = runCatching { provider.exec(sweepScript, timeoutMs = 4_000L) }.getOrNull()
         if (res != null && res.exitCode != 0) {
-            onOutput("[wine-x11] Process sweep exited ${res.exitCode}: ${res.stderr.trim().take(120)}")
+            onOutput("[wine-x11] Process sweep skipped (exit ${res.exitCode})")
         }
     }
 
@@ -776,13 +822,22 @@ class WineBackend(
         return runCatching { f.readLines().takeLast(40) }.getOrDefault(emptyList())
     }
 
-    private fun streamTailLogs(packDir: File, onOutput: (String) -> Unit) {
+    private fun emitCompactErrorSummary(packDir: File, onOutput: (String) -> Unit) {
         val f = File(packDir, WINE_LOG_FILE.trimStart('/'))
-        if (f.exists() && f.length() > 0L) {
-            runCatching { f.readLines().takeLast(14) }.getOrNull()?.forEach {
-                onOutput("[wine] $it")
-            }
+        if (!f.exists() || f.length() <= 0L) return
+        val lines = runCatching { f.readLines() }.getOrDefault(emptyList())
+        val filtered = lines.filter {
+            it.contains("wine:", true) || it.contains("err:", true) ||
+                it.contains("failed", true) || it.contains("ERROR", true) ||
+                it.contains("not found", true) || it.contains("cannot open", true)
         }
+        (if (filtered.isNotEmpty()) filtered else lines).takeLast(10).forEach {
+            onOutput("[wine] $it")
+        }
+    }
+
+    private fun streamTailLogs(packDir: File, onOutput: (String) -> Unit) {
+        emitCompactErrorSummary(packDir, onOutput)
     }
 
     private fun shQuote(value: String): String = value.replace("'", "'\\''")
@@ -793,6 +848,8 @@ class WineBackend(
         private const val PID_FILE = "/tmp/aerodesk-wine.pid"
         private const val WINE_LOG_FILE = "/tmp/aerodesk-wine.log"
         private const val WATCH_LOG_FILE = "/tmp/.X11-unix/x11-watch.log"
+        private const val WATCH_PID_FILE = "/tmp/.X11-unix/x11-watch.pid"
+        private const val TARGET_EXE_NAME = "aerodesk-target-exe"
         private const val MIN_WINE_RAM_MB = 6500L
 
         private const val MOUNTINFO_HELPER_SH =
@@ -837,8 +894,21 @@ class WineBackend(
               [ -d /mnt/phone ] && ln -sfn /mnt/phone "${'$'}WINEPREFIX/dosdevices/d:" 2>/dev/null || true
               [ -d /workspace ] && ln -sfn /workspace "${'$'}WINEPREFIX/dosdevices/w:" 2>/dev/null || true
             fi
-            if [ "${'$'}#" -gt 0 ]; then
-              exec /usr/local/bin/wine "${'$'}@" >> "${'$'}LOG_FILE" 2>&1
+            TARGET_EXE=""
+            if [ -f /tmp/.X11-unix/aerodesk-target-exe ]; then
+              IFS= read -r TARGET_EXE < /tmp/.X11-unix/aerodesk-target-exe || true
+            elif [ "${'$'}#" -gt 0 ]; then
+              TARGET_EXE="${'$'}1"
+            fi
+            if [ -n "${'$'}TARGET_EXE" ]; then
+              if [ ! -f "${'$'}TARGET_EXE" ]; then
+                echo "[wine-x11] ERROR: Target executable not found: '${'$'}TARGET_EXE'" >> "${'$'}LOG_FILE"
+                ls -la "${'$'}(dirname "${'$'}TARGET_EXE")" >> "${'$'}LOG_FILE" 2>&1 || true
+                exit 1
+              fi
+              TARGET_DIR="${'$'}(dirname "${'$'}TARGET_EXE")"
+              cd "${'$'}TARGET_DIR" 2>/dev/null || true
+              exec /usr/local/bin/wine "${'$'}TARGET_EXE" >> "${'$'}LOG_FILE" 2>&1
             else
               exec /usr/local/bin/wine winecfg >> "${'$'}LOG_FILE" 2>&1
             fi

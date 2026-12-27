@@ -2814,6 +2814,8 @@ class AeroDeskController(
         val profile = _uiState.value.profile ?: return
         val backend = backends.firstOrNull { it.id == backendId } ?: return
         if (backendId == "wine-desktop") {
+            x11WindowPollJob?.cancel()
+            x11WindowPollJob = null
             val label = command?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "Wine X11"
             _uiState.update {
                 it.copy(
@@ -2899,10 +2901,15 @@ class AeroDeskController(
 
     fun stopBackend(backendId: String) {
         val backend = backends.firstOrNull { it.id == backendId } ?: return
+        if (backendId == "wine-desktop") {
+            x11WindowPollJob?.cancel()
+            x11WindowPollJob = null
+        }
         scope.launch {
             backend.stop()
             if (backendId == "wine-desktop") {
                 x11WindowPollJob?.cancel()
+                x11WindowPollJob = null
                 // Do NOT stop Xlorie singleton or unlink X0 — only clear Win32 UI state
                 _uiState.update {
                     it.copy(
@@ -2985,7 +2992,7 @@ class AeroDeskController(
     }
 
     fun startX11WindowWatcherLoop() {
-        if (x11WindowPollJob?.isActive == true) return
+        x11WindowPollJob?.cancel()
         x11WindowPollJob = scope.launch(Dispatchers.IO) {
             val watchStartedMs = System.currentTimeMillis()
             var warnedNoWindow = false
